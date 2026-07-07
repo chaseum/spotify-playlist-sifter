@@ -167,6 +167,44 @@ def get_my_playlists(access_token: str, limit: int = 10, offset: int = 0) -> dic
     return payload
 
 
+def get_playlist(access_token: str, playlist_id: str) -> dict[str, Any]:
+    safe_playlist_id = playlist_id.strip()
+    if not safe_playlist_id:
+        raise SpotifyClientError(status_code=400, message="Playlist ID is required")
+
+    payload = _spotify_request_json(f"/v1/playlists/{quote(safe_playlist_id)}", access_token)
+    if not isinstance(payload, dict):
+        raise SpotifyClientError(status_code=502, message="Spotify API returned invalid playlist data")
+    return payload
+
+
+def get_artists(access_token: str, artist_ids: list[str]) -> list[dict[str, Any]]:
+    safe_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for artist_id in artist_ids:
+        if not isinstance(artist_id, str):
+            continue
+        cleaned = artist_id.strip()
+        if not cleaned or cleaned in seen_ids:
+            continue
+        seen_ids.add(cleaned)
+        safe_ids.append(cleaned)
+
+    if not safe_ids:
+        return []
+
+    artists: list[dict[str, Any]] = []
+    for start in range(0, len(safe_ids), 50):
+        chunk = safe_ids[start : start + 50]
+        query = urlencode({"ids": ",".join(chunk)})
+        payload = _spotify_request_json(f"/v1/artists?{query}", access_token)
+        if not isinstance(payload, dict) or not isinstance(payload.get("artists"), list):
+            raise SpotifyClientError(status_code=502, message="Spotify API returned invalid artists data")
+        artists.extend(item for item in payload["artists"] if isinstance(item, dict))
+
+    return artists
+
+
 def get_playlist_items(
     access_token: str,
     playlist_id: str,
@@ -324,7 +362,7 @@ def remove_from_my_library(
     return payload
 
 
-def _request_for_session(session_id: str, request_fn: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+def _request_for_session(session_id: str, request_fn: Callable[[str], Any]) -> Any:
     token_data = get_tokens(session_id)
     if not token_data:
         raise SpotifyClientError(status_code=401, message="Not authorized", auth_error=True)
@@ -380,6 +418,20 @@ def get_my_playlists_for_session(session_id: str, limit: int = 10, offset: int =
     return _request_for_session(
         session_id,
         lambda access_token: get_my_playlists(access_token=access_token, limit=limit, offset=offset),
+    )
+
+
+def get_playlist_for_session(session_id: str, playlist_id: str) -> dict[str, Any]:
+    return _request_for_session(
+        session_id,
+        lambda access_token: get_playlist(access_token=access_token, playlist_id=playlist_id),
+    )
+
+
+def get_artists_for_session(session_id: str, artist_ids: list[str]) -> list[dict[str, Any]]:
+    return _request_for_session(
+        session_id,
+        lambda access_token: get_artists(access_token=access_token, artist_ids=artist_ids),
     )
 
 

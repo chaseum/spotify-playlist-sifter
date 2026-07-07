@@ -349,6 +349,7 @@ function resetPlaylistItemsState() {
   playlistItemsRequestSequence += 1;
   renderPlaylistItems();
   renderSearchTracks();
+  resetSifterState();
 }
 
 function getSearchResponsePage(payload) {
@@ -1226,6 +1227,390 @@ async function initializeApp() {
   await refreshConnectionStatus();
 }
 
+const sifterAnalyzeButton = document.getElementById("sifter-analyze-button");
+const sifterPreviewButton = document.getElementById("sifter-preview-button");
+const sifterStatusElement = document.getElementById("sifter-status");
+const sifterAnalysisElement = document.getElementById("sifter-analysis");
+const sifterSuggestionsElement = document.getElementById("sifter-suggestions");
+const sifterNewPlaylistsElement = document.getElementById("sifter-new-playlists");
+const sifterApplyButton = document.getElementById("sifter-apply-button");
+const sifterApplyStatusElement = document.getElementById("sifter-apply-status");
+
+const SIFTER_ACTION_LABELS = {
+  keep: "Keep",
+  copy_to_playlist: "Copy to playlist",
+  create_new_playlist: "Create new playlist",
+  no_strong_fit: "No strong fit",
+  possible_outlier: "Possible outlier",
+};
+
+const sifterState = {
+  busy: false,
+  statusMessage: "",
+  sourcePlaylistId: "",
+  suggestions: [],
+  newPlaylistSuggestions: [],
+};
+
+async function apiGetPlaylistAnalysis(playlistId) {
+  return apiFetch(`/api/playlists/${encodeURIComponent(playlistId)}/analysis`, { method: "GET" });
+}
+
+async function apiSiftPreview(playlistId, options = {}) {
+  return apiFetch(`/api/playlists/${encodeURIComponent(playlistId)}/sift-preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      includeLastFm: true,
+      includeOutlierDetection: true,
+      maxComparisonPlaylists: 25,
+      ...options,
+    }),
+  });
+}
+
+async function apiSiftApply(payload) {
+  return apiFetch("/api/sift/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+function setSifterStatus(message) {
+  if (sifterStatusElement) {
+    sifterStatusElement.textContent = message;
+  }
+}
+
+function setSifterApplyStatus(message) {
+  if (sifterApplyStatusElement) {
+    sifterApplyStatusElement.textContent = message;
+  }
+}
+
+function setSifterBusy(isBusy) {
+  sifterState.busy = isBusy;
+  if (sifterAnalyzeButton) {
+    sifterAnalyzeButton.disabled = isBusy;
+  }
+  if (sifterPreviewButton) {
+    sifterPreviewButton.disabled = isBusy;
+  }
+  if (sifterApplyButton) {
+    sifterApplyButton.disabled = isBusy;
+  }
+}
+
+function resetSifterState() {
+  sifterState.sourcePlaylistId = "";
+  sifterState.suggestions = [];
+  sifterState.newPlaylistSuggestions = [];
+  setSifterStatus("");
+  setSifterApplyStatus("");
+  if (sifterAnalysisElement) {
+    sifterAnalysisElement.textContent = "";
+  }
+  if (sifterSuggestionsElement) {
+    sifterSuggestionsElement.textContent = "";
+  }
+  if (sifterNewPlaylistsElement) {
+    sifterNewPlaylistsElement.textContent = "";
+  }
+  hideElement(sifterApplyButton);
+}
+
+function appendNameCountList(container, heading, entries) {
+  const rows = Array.isArray(entries) ? entries : [];
+  if (rows.length === 0) {
+    return;
+  }
+
+  const headingElement = document.createElement("p");
+  const labels = rows
+    .map((entry) => (entry && typeof entry.name === "string" ? `${entry.name} (${entry.count})` : ""))
+    .filter((label) => Boolean(label));
+  headingElement.textContent = `${heading}: ${labels.join(", ")}`;
+  container.appendChild(headingElement);
+}
+
+function renderSifterAnalysis(analysis) {
+  if (!sifterAnalysisElement) {
+    return;
+  }
+
+  sifterAnalysisElement.textContent = "";
+  const summary = document.createElement("p");
+  summary.textContent = `Analyzed "${analysis.playlistName}": ${analysis.trackCount} tracks.`;
+  sifterAnalysisElement.appendChild(summary);
+
+  appendNameCountList(sifterAnalysisElement, "Top artists", analysis.dominantArtists);
+  appendNameCountList(sifterAnalysisElement, "Top albums", analysis.dominantAlbums);
+  appendNameCountList(sifterAnalysisElement, "Top genres", analysis.dominantGenres);
+  appendNameCountList(sifterAnalysisElement, "Top tags", analysis.dominantTags);
+
+  const enrichment = analysis.enrichment || {};
+  const enrichmentElement = document.createElement("p");
+  enrichmentElement.textContent = enrichment.lastFmEnabled
+    ? `Last.fm enrichment: ${enrichment.cacheHits} cache hits, ${enrichment.requestsMade} requests, ${enrichment.failures} failures.`
+    : "Last.fm enrichment disabled (no LASTFM_API_KEY).";
+  sifterAnalysisElement.appendChild(enrichmentElement);
+}
+
+function isSelectableSuggestion(suggestion) {
+  return (
+    (suggestion.action === "copy_to_playlist" || suggestion.action === "possible_outlier") &&
+    Boolean(suggestion.targetPlaylistId)
+  );
+}
+
+function renderSifterSuggestions() {
+  if (!sifterSuggestionsElement) {
+    return;
+  }
+
+  sifterSuggestionsElement.textContent = "";
+  const suggestions = sifterState.suggestions;
+  if (suggestions.length === 0) {
+    return;
+  }
+
+  const table = document.createElement("table");
+  const headerRow = document.createElement("tr");
+  for (const label of ["Apply", "Track", "Action", "Target", "Confidence", "Reasons"]) {
+    const cell = document.createElement("th");
+    cell.textContent = label;
+    headerRow.appendChild(cell);
+  }
+  table.appendChild(headerRow);
+
+  for (const suggestion of suggestions) {
+    const row = document.createElement("tr");
+
+    const checkboxCell = document.createElement("td");
+    if (isSelectableSuggestion(suggestion)) {
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = suggestion.action === "copy_to_playlist";
+      checkbox.dataset.trackUri = suggestion.trackUri;
+      checkbox.dataset.role = "sifter-copy";
+      checkboxCell.appendChild(checkbox);
+    }
+    row.appendChild(checkboxCell);
+
+    const trackCell = document.createElement("td");
+    const artistNames = Array.isArray(suggestion.artistNames) ? suggestion.artistNames.join(", ") : "";
+    trackCell.textContent = artistNames ? `${suggestion.trackName} - ${artistNames}` : suggestion.trackName;
+    row.appendChild(trackCell);
+
+    const actionCell = document.createElement("td");
+    actionCell.textContent = SIFTER_ACTION_LABELS[suggestion.action] || suggestion.action;
+    row.appendChild(actionCell);
+
+    const targetCell = document.createElement("td");
+    targetCell.textContent = suggestion.targetPlaylistName || "";
+    row.appendChild(targetCell);
+
+    const confidenceCell = document.createElement("td");
+    confidenceCell.textContent = String(suggestion.confidence);
+    row.appendChild(confidenceCell);
+
+    const reasonsCell = document.createElement("td");
+    reasonsCell.textContent = Array.isArray(suggestion.reasons) ? suggestion.reasons.join(" ") : "";
+    row.appendChild(reasonsCell);
+
+    table.appendChild(row);
+  }
+
+  sifterSuggestionsElement.appendChild(table);
+}
+
+function renderSifterNewPlaylists() {
+  if (!sifterNewPlaylistsElement) {
+    return;
+  }
+
+  sifterNewPlaylistsElement.textContent = "";
+  const newPlaylists = sifterState.newPlaylistSuggestions;
+  if (newPlaylists.length === 0) {
+    return;
+  }
+
+  const heading = document.createElement("p");
+  heading.textContent = "Suggested new playlists:";
+  sifterNewPlaylistsElement.appendChild(heading);
+
+  const list = document.createElement("ul");
+  newPlaylists.forEach((newPlaylist, index) => {
+    const item = document.createElement("li");
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = true;
+    checkbox.dataset.newPlaylistIndex = String(index);
+    checkbox.dataset.role = "sifter-new-playlist";
+    label.appendChild(checkbox);
+    const trackCount = Array.isArray(newPlaylist.trackUris) ? newPlaylist.trackUris.length : 0;
+    label.appendChild(
+      document.createTextNode(
+        ` Create "${newPlaylist.suggestedName}" with ${trackCount} tracks. ${newPlaylist.reason || ""}`,
+      ),
+    );
+    item.appendChild(label);
+    list.appendChild(item);
+  });
+  sifterNewPlaylistsElement.appendChild(list);
+}
+
+async function analyzeSelectedPlaylist() {
+  if (!isPlaylistSelected()) {
+    setSifterStatus("Select a playlist first.");
+    return;
+  }
+
+  setSifterBusy(true);
+  setSifterStatus(`Analyzing ${getSelectedPlaylistName()}...`);
+  try {
+    const analysis = await apiGetPlaylistAnalysis(playlistItemsState.selectedPlaylistId);
+    renderSifterAnalysis(analysis);
+    setSifterStatus("");
+  } catch (error) {
+    setSifterStatus(
+      error && typeof error.message === "string" && error.message ? error.message : "Analysis failed.",
+    );
+  } finally {
+    setSifterBusy(false);
+  }
+}
+
+async function previewSiftSuggestions() {
+  if (!isPlaylistSelected()) {
+    setSifterStatus("Select a playlist first.");
+    return;
+  }
+
+  setSifterBusy(true);
+  setSifterStatus(`Building sift suggestions for ${getSelectedPlaylistName()}... This can take a moment.`);
+  setSifterApplyStatus("");
+  try {
+    const preview = await apiSiftPreview(playlistItemsState.selectedPlaylistId);
+    sifterState.sourcePlaylistId = playlistItemsState.selectedPlaylistId;
+    sifterState.suggestions = Array.isArray(preview.suggestions) ? preview.suggestions : [];
+    sifterState.newPlaylistSuggestions = Array.isArray(preview.newPlaylistSuggestions)
+      ? preview.newPlaylistSuggestions
+      : [];
+    renderSifterSuggestions();
+    renderSifterNewPlaylists();
+
+    const hasSelectable =
+      sifterState.suggestions.some((suggestion) => isSelectableSuggestion(suggestion)) ||
+      sifterState.newPlaylistSuggestions.length > 0;
+    if (hasSelectable) {
+      showElement(sifterApplyButton);
+    } else {
+      hideElement(sifterApplyButton);
+    }
+    setSifterStatus(
+      sifterState.suggestions.length === 0
+        ? "No tracks to sift in this playlist."
+        : `Loaded ${sifterState.suggestions.length} suggestions. Review and apply below.`,
+    );
+  } catch (error) {
+    setSifterStatus(
+      error && typeof error.message === "string" && error.message ? error.message : "Sift preview failed.",
+    );
+  } finally {
+    setSifterBusy(false);
+  }
+}
+
+function collectSifterApplyPayload() {
+  const copies = [];
+  const suggestionsByUri = new Map(
+    sifterState.suggestions.map((suggestion) => [suggestion.trackUri, suggestion]),
+  );
+  const copyCheckboxes = sifterSuggestionsElement
+    ? sifterSuggestionsElement.querySelectorAll('input[data-role="sifter-copy"]:checked')
+    : [];
+  for (const checkbox of copyCheckboxes) {
+    const suggestion = suggestionsByUri.get(checkbox.dataset.trackUri);
+    if (suggestion && suggestion.targetPlaylistId) {
+      copies.push({ trackUri: suggestion.trackUri, targetPlaylistId: suggestion.targetPlaylistId });
+    }
+  }
+
+  const newPlaylists = [];
+  const newPlaylistCheckboxes = sifterNewPlaylistsElement
+    ? sifterNewPlaylistsElement.querySelectorAll('input[data-role="sifter-new-playlist"]:checked')
+    : [];
+  for (const checkbox of newPlaylistCheckboxes) {
+    const suggestion = sifterState.newPlaylistSuggestions[toInteger(checkbox.dataset.newPlaylistIndex, -1)];
+    if (suggestion) {
+      newPlaylists.push({
+        name: suggestion.suggestedName,
+        trackUris: suggestion.trackUris,
+        public: false,
+      });
+    }
+  }
+
+  return {
+    sourcePlaylistId: sifterState.sourcePlaylistId,
+    copies,
+    newPlaylists,
+  };
+}
+
+async function applySifterSuggestions() {
+  const payload = collectSifterApplyPayload();
+  if (payload.copies.length === 0 && payload.newPlaylists.length === 0) {
+    setSifterApplyStatus("Nothing selected to apply.");
+    return;
+  }
+
+  setSifterBusy(true);
+  setSifterApplyStatus("Applying suggestions...");
+  try {
+    const result = await apiSiftApply(payload);
+    const copiedCount = Array.isArray(result.copied)
+      ? result.copied.reduce((sum, entry) => sum + toInteger(entry.addedTrackCount, 0), 0)
+      : 0;
+    const createdCount = Array.isArray(result.createdPlaylists) ? result.createdPlaylists.length : 0;
+    const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
+    const parts = [`Copied ${copiedCount} tracks.`];
+    if (createdCount > 0) {
+      parts.push(`Created ${createdCount} new playlists.`);
+    }
+    if (errorCount > 0) {
+      const firstError = result.errors[0];
+      parts.push(`${errorCount} errors (first: ${firstError && firstError.message ? firstError.message : "unknown"}).`);
+    }
+    setSifterApplyStatus(parts.join(" "));
+  } catch (error) {
+    setSifterApplyStatus(
+      error && typeof error.message === "string" && error.message ? error.message : "Apply failed.",
+    );
+  } finally {
+    setSifterBusy(false);
+  }
+}
+
+if (sifterAnalyzeButton) {
+  sifterAnalyzeButton.addEventListener("click", () => {
+    void analyzeSelectedPlaylist();
+  });
+}
+if (sifterPreviewButton) {
+  sifterPreviewButton.addEventListener("click", () => {
+    void previewSiftSuggestions();
+  });
+}
+if (sifterApplyButton) {
+  sifterApplyButton.addEventListener("click", () => {
+    void applySifterSuggestions();
+  });
+}
+
 window.apiMe = apiMe;
 window.apiGetMyPlaylists = apiGetMyPlaylists;
 window.apiGetPlaylistItems = apiGetPlaylistItems;
@@ -1234,5 +1619,8 @@ window.apiSearchTracks = apiSearchTracks;
 window.apiAddTrackToPlaylist = apiAddTrackToPlaylist;
 window.apiSaveToLibrary = apiSaveToLibrary;
 window.apiRemoveFromLibrary = apiRemoveFromLibrary;
+window.apiGetPlaylistAnalysis = apiGetPlaylistAnalysis;
+window.apiSiftPreview = apiSiftPreview;
+window.apiSiftApply = apiSiftApply;
 
 void initializeApp();

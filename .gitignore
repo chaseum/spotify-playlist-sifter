@@ -1,4 +1,10 @@
 .env
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite-journal
+feature_store.db
+sifter_cache.db
 ml/data
 ml/**
 !ml/**/
@@ -6,3 +12,4 @@ ml/**
 ml/data/**
 .venv/
 .venv-1/
+.claude/

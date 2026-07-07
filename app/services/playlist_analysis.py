@@ -1,0 +1,329 @@
+from collections import Counter
+from typing import Any
+
+from app.services.lastfm_client import (
+    LastFmStats,
+    get_track_tags_cached,
+    is_lastfm_enabled,
+)
+from app.services.metadata_cache import get_cached_json, set_cached_json
+from app.services.spotify_client import (
+    SpotifyClientError,
+    get_artists_for_session,
+    get_my_playlists_for_session,
+    get_playlist_for_session,
+    get_playlist_items_for_session,
+)
+
+PLAYLIST_ITEMS_PAGE_LIMIT = 50
+PLAYLISTS_PAGE_LIMIT = 10
+MAX_ITEMS_PER_PLAYLIST = 500
+MAX_PLAYLIST_PAGES = 20
+ARTIST_GENRES_CACHE_NAMESPACE = "spotify_artist_genres"
+ARTIST_GENRES_TTL_SECONDS = 7 * 24 * 60 * 60
+LASTFM_REQUEST_BUDGET = 250
+DOMINANT_LIMIT = 5
+
+TOKEN_WEIGHT_ARTIST = 3.0
+TOKEN_WEIGHT_GENRE = 2.0
+TOKEN_WEIGHT_TAG = 2.0
+TOKEN_WEIGHT_ALBUM = 1.0
+TOKEN_WEIGHT_DECADE = 1.0
+TOKEN_WEIGHT_BUCKET = 0.5
+TOKEN_WEIGHT_FLAG = 0.25
+
+
+def _clean_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _release_year(album: dict[str, Any]) -> int | None:
+    release_date = _clean_text(album.get("release_date"))
+    if len(release_date) < 4 or not release_date[:4].isdigit():
+        return None
+    year = int(release_date[:4])
+    if year < 1000:
+        return None
+    return year
+
+
+def _decade_label(year: int | None) -> str | None:
+    if year is None:
+        return None
+    return f"{(year // 10) * 10}s"
+
+
+def _popularity_bucket(popularity: Any) -> str | None:
+    if not isinstance(popularity, int):
+        return None
+    if popularity < 34:
+        return "low"
+    if popularity < 67:
+        return "medium"
+    return "high"
+
+
+def _duration_bucket(duration_ms: Any) -> str | None:
+    if not isinstance(duration_ms, int) or duration_ms <= 0:
+        return None
+    if duration_ms < 180_000:
+        return "short"
+    if duration_ms < 300_000:
+        return "medium"
+    return "long"
+
+
+def normalize_track(playlist_item: dict[str, Any]) -> dict[str, Any] | None:
+    """Turn a Spotify playlist item into a flat metadata profile, or None if unusable."""
+    if not isinstance(playlist_item, dict):
+        return None
+
+    track = playlist_item.get("track")
+    if not isinstance(track, dict):
+        return None
+    if _clean_text(track.get("type")) not in ("", "track"):
+        return None
+
+    uri = _clean_text(track.get("uri"))
+    if not uri:
+        return None
+
+    artists = track.get("artists") if isinstance(track.get("artists"), list) else []
+    artist_names: list[str] = []
+    artist_ids: list[str] = []
+    for artist in artists:
+        if not isinstance(artist, dict):
+            continue
+        name = _clean_text(artist.get("name"))
+        if name:
+            artist_names.append(name)
+        artist_id = _clean_text(artist.get("id"))
+        if artist_id:
+            artist_ids.append(artist_id)
+
+    album = track.get("album") if isinstance(track.get("album"), dict) else {}
+    release_year = _release_year(album)
+    is_local = bool(playlist_item.get("is_local")) or bool(track.get("is_local"))
+
+    return {
+        "uri": uri,
+        "name": _clean_text(track.get("name")) or "Unknown track",
+        "artist_names": artist_names,
+        "artist_ids": artist_ids,
+        "album_name": _clean_text(album.get("name")),
+        "release_year": release_year,
+        "decade": _decade_label(release_year),
+        "popularity_bucket": _popularity_bucket(track.get("popularity")),
+        "duration_bucket": _duration_bucket(track.get("duration_ms")),
+        "explicit": bool(track.get("explicit")),
+        "is_local": is_local,
+        "genres": [],
+        "tags": [],
+    }
+
+
+def track_tokens(profile: dict[str, Any]) -> dict[str, float]:
+    """Convert a track profile (with genres/tags filled in) into weighted tokens."""
+    tokens: dict[str, float] = {}
+
+    for artist_name in profile.get("artist_names", []):
+        tokens[f"artist:{artist_name.casefold()}"] = TOKEN_WEIGHT_ARTIST
+
+    album_name = profile.get("album_name") or ""
+    if album_name:
+        tokens[f"album:{album_name.casefold()}"] = TOKEN_WEIGHT_ALBUM
+
+    for genre in profile.get("genres", []):
+        tokens[f"genre:{genre.casefold()}"] = TOKEN_WEIGHT_GENRE
+
+    for tag in profile.get("tags", []):
+        tokens[f"tag:{tag.casefold()}"] = TOKEN_WEIGHT_TAG
+
+    if profile.get("decade"):
+        tokens[f"decade:{profile['decade']}"] = TOKEN_WEIGHT_DECADE
+    if profile.get("popularity_bucket"):
+        tokens[f"popularity:{profile['popularity_bucket']}"] = TOKEN_WEIGHT_BUCKET
+    if profile.get("duration_bucket"):
+        tokens[f"duration:{profile['duration_bucket']}"] = TOKEN_WEIGHT_BUCKET
+    if profile.get("explicit"):
+        tokens["explicit:true"] = TOKEN_WEIGHT_FLAG
+    if profile.get("is_local"):
+        tokens["local:true"] = TOKEN_WEIGHT_FLAG
+
+    return tokens
+
+
+def fetch_all_playlist_items(session_id: str, playlist_id: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    offset = 0
+    while len(items) < MAX_ITEMS_PER_PLAYLIST:
+        payload = get_playlist_items_for_session(
+            session_id=session_id,
+            playlist_id=playlist_id,
+            limit=PLAYLIST_ITEMS_PAGE_LIMIT,
+            offset=offset,
+        )
+        page_items = payload.get("items")
+        if not isinstance(page_items, list) or not page_items:
+            break
+        items.extend(item for item in page_items if isinstance(item, dict))
+        offset += len(page_items)
+        total = payload.get("total")
+        if isinstance(total, int) and offset >= total:
+            break
+    return items
+
+
+def fetch_my_playlists(session_id: str, max_playlists: int) -> list[dict[str, Any]]:
+    playlists: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(MAX_PLAYLIST_PAGES):
+        if len(playlists) >= max_playlists:
+            break
+        payload = get_my_playlists_for_session(
+            session_id=session_id,
+            limit=PLAYLISTS_PAGE_LIMIT,
+            offset=offset,
+        )
+        page_items = payload.get("items")
+        if not isinstance(page_items, list) or not page_items:
+            break
+        playlists.extend(item for item in page_items if isinstance(item, dict))
+        offset += len(page_items)
+        total = payload.get("total")
+        if isinstance(total, int) and offset >= total:
+            break
+    return playlists[:max_playlists]
+
+
+def fetch_genres_by_artist_id(
+    session_id: str, artist_ids: list[str]
+) -> dict[str, list[str]]:
+    """Resolve Spotify artist genres, serving from the local cache when possible."""
+    genres_by_id: dict[str, list[str]] = {}
+    missing_ids: list[str] = []
+
+    for artist_id in dict.fromkeys(artist_ids):
+        cached = get_cached_json(ARTIST_GENRES_CACHE_NAMESPACE, artist_id)
+        if isinstance(cached, list):
+            genres_by_id[artist_id] = [
+                genre for genre in cached if isinstance(genre, str)
+            ]
+        else:
+            missing_ids.append(artist_id)
+
+    if not missing_ids:
+        return genres_by_id
+
+    try:
+        artists = get_artists_for_session(session_id=session_id, artist_ids=missing_ids)
+    except SpotifyClientError as exc:
+        if exc.auth_error:
+            raise
+        artists = []
+
+    for artist in artists:
+        artist_id = _clean_text(artist.get("id"))
+        if not artist_id:
+            continue
+        raw_genres = artist.get("genres")
+        genres = [
+            genre.strip().casefold()
+            for genre in (raw_genres if isinstance(raw_genres, list) else [])
+            if isinstance(genre, str) and genre.strip()
+        ]
+        genres_by_id[artist_id] = genres
+        set_cached_json(
+            ARTIST_GENRES_CACHE_NAMESPACE, artist_id, genres, ARTIST_GENRES_TTL_SECONDS
+        )
+
+    return genres_by_id
+
+
+def enrich_profiles(
+    session_id: str,
+    profiles: list[dict[str, Any]],
+    stats: LastFmStats,
+    include_lastfm: bool = True,
+    genres_by_artist_id: dict[str, list[str]] | None = None,
+) -> None:
+    """Fill in genres (Spotify) and tags (Last.fm) on each track profile in place."""
+    if genres_by_artist_id is None:
+        all_artist_ids = [
+            artist_id for profile in profiles for artist_id in profile["artist_ids"]
+        ]
+        genres_by_artist_id = fetch_genres_by_artist_id(session_id, all_artist_ids)
+
+    for profile in profiles:
+        genres: list[str] = []
+        for artist_id in profile["artist_ids"]:
+            for genre in genres_by_artist_id.get(artist_id, []):
+                if genre not in genres:
+                    genres.append(genre)
+        profile["genres"] = genres
+
+        if include_lastfm and stats.enabled and profile["artist_names"]:
+            profile["tags"] = get_track_tags_cached(
+                artist_name=profile["artist_names"][0],
+                track_name=profile["name"],
+                stats=stats,
+                request_budget=LASTFM_REQUEST_BUDGET,
+            )
+
+
+def _dominant(counter: Counter) -> list[dict[str, Any]]:
+    return [
+        {"name": name, "count": count}
+        for name, count in counter.most_common(DOMINANT_LIMIT)
+    ]
+
+
+def build_playlist_analysis(
+    session_id: str, playlist_id: str, include_lastfm: bool = True
+) -> dict[str, Any]:
+    playlist = get_playlist_for_session(session_id=session_id, playlist_id=playlist_id)
+    items = fetch_all_playlist_items(session_id, playlist_id)
+    profiles = [
+        profile for profile in (normalize_track(item) for item in items) if profile
+    ]
+
+    stats = LastFmStats(enabled=include_lastfm and is_lastfm_enabled())
+    enrich_profiles(session_id, profiles, stats, include_lastfm=include_lastfm)
+
+    artist_counts: Counter = Counter()
+    album_counts: Counter = Counter()
+    genre_counts: Counter = Counter()
+    tag_counts: Counter = Counter()
+    for profile in profiles:
+        artist_counts.update(profile["artist_names"])
+        if profile["album_name"]:
+            album_counts.update([profile["album_name"]])
+        genre_counts.update(profile["genres"])
+        tag_counts.update(profile["tags"])
+
+    return {
+        "playlistId": playlist_id,
+        "playlistName": _clean_text(playlist.get("name")) or "Untitled playlist",
+        "trackCount": len(profiles),
+        "dominantArtists": _dominant(artist_counts),
+        "dominantAlbums": _dominant(album_counts),
+        "dominantGenres": _dominant(genre_counts),
+        "dominantTags": _dominant(tag_counts),
+        "tracks": [
+            {
+                "uri": profile["uri"],
+                "name": profile["name"],
+                "artistNames": profile["artist_names"],
+                "albumName": profile["album_name"],
+                "releaseYear": profile["release_year"],
+                "explicit": profile["explicit"],
+                "isLocal": profile["is_local"],
+                "genres": profile["genres"],
+                "tags": profile["tags"],
+            }
+            for profile in profiles
+        ],
+        "enrichment": stats.as_dict(),
+    }

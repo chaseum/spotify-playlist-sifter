@@ -44,6 +44,19 @@
         <h2>Selected Playlist Items</h2>
         <p id="playlist-items-status" aria-live="polite">Select a playlist to view items.</p>
         <ul id="playlist-items-list" aria-live="polite"></ul>
+        <h2>Sift Playlist</h2>
+        <p>Select a playlist above, then analyze it or preview sift suggestions.</p>
+        <div>
+          <button id="sifter-analyze-button" type="button">Analyze playlist</button>
+          <button id="sifter-preview-button" type="button">Preview sift suggestions</button>
+        </div>
+        <p id="sifter-status" aria-live="polite"></p>
+        <div id="sifter-analysis"></div>
+        <div id="sifter-suggestions"></div>
+        <div id="sifter-new-playlists"></div>
+        <button id="sifter-apply-button" type="button" class="hidden">Apply selected suggestions</button>
+        <p id="sifter-apply-status" aria-live="polite"></p>
+
         <h2>Search Tracks</h2>
         <form id="search-tracks-form">
           <label for="search-tracks-query">Track name</label>

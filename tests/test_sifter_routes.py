@@ -1,0 +1,356 @@
+import pytest
+from fastapi.testclient import TestClient
+
+import app.api.routes.sifter as sifter_route
+from app.main import app
+from app.services.spotify_client import SpotifyClientError
+
+client = TestClient(app)
+
+SESSION_COOKIE = {sifter_route.SESSION_COOKIE_NAME: "session-123"}
+
+
+def _fail_if_called(name):
+    def _fail(*args, **kwargs):
+        raise AssertionError(f"{name} must not be called by this endpoint")
+
+    return _fail
+
+
+@pytest.fixture(autouse=True)
+def no_spotify_mutations(monkeypatch):
+    """Analysis and preview tests must never mutate Spotify."""
+    monkeypatch.setattr(
+        sifter_route,
+        "add_items_to_playlist_for_session",
+        _fail_if_called("add_items_to_playlist_for_session"),
+    )
+    monkeypatch.setattr(
+        sifter_route,
+        "create_my_playlist_for_session",
+        _fail_if_called("create_my_playlist_for_session"),
+    )
+
+
+def test_analysis_requires_session_cookie() -> None:
+    response = client.get("/api/playlists/playlist-123/analysis")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Not authorized"}
+
+
+def test_analysis_returns_expected_shape(monkeypatch) -> None:
+    analysis_payload = {
+        "playlistId": "playlist-123",
+        "playlistName": "Road Trip",
+        "trackCount": 1,
+        "dominantArtists": [{"name": "Artist One", "count": 1}],
+        "dominantAlbums": [],
+        "dominantGenres": [],
+        "dominantTags": [],
+        "tracks": [{"uri": "spotify:track:abc", "name": "Song A"}],
+        "enrichment": {
+            "lastFmEnabled": False,
+            "cacheHits": 0,
+            "requestsMade": 0,
+            "failures": 0,
+        },
+    }
+    monkeypatch.setattr(
+        sifter_route,
+        "build_playlist_analysis",
+        lambda session_id, playlist_id: analysis_payload,
+    )
+
+    response = client.get(
+        "/api/playlists/playlist-123/analysis", cookies=SESSION_COOKIE
+    )
+
+    assert response.status_code == 200
+    assert response.json() == analysis_payload
+
+
+def test_analysis_maps_spotify_errors(monkeypatch) -> None:
+    def raise_error(session_id, playlist_id):
+        raise SpotifyClientError(status_code=404, message="Playlist not found")
+
+    monkeypatch.setattr(sifter_route, "build_playlist_analysis", raise_error)
+
+    response = client.get(
+        "/api/playlists/playlist-123/analysis", cookies=SESSION_COOKIE
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Playlist not found"}
+
+
+def _rock_item(index: int) -> dict:
+    return {
+        "track": {
+            "uri": f"spotify:track:rock{index}",
+            "name": f"Rock Song {index}",
+            "type": "track",
+            "artists": [{"id": "artist-rock", "name": "Rock Band"}],
+            "album": {"name": "Rock Album", "release_date": "1994-01-01"},
+        }
+    }
+
+
+def _jazz_item(index: int) -> dict:
+    return {
+        "track": {
+            "uri": f"spotify:track:jazz{index}",
+            "name": f"Jazz Song {index}",
+            "type": "track",
+            "artists": [{"id": "artist-jazz", "name": "Miles"}],
+            "album": {"name": "Jazz Album", "release_date": "1959-01-01"},
+        }
+    }
+
+
+def test_sift_preview_requires_session_cookie() -> None:
+    response = client.post("/api/playlists/playlist-123/sift-preview", json={})
+
+    assert response.status_code == 401
+
+
+def test_sift_preview_returns_suggestions_without_mutation(monkeypatch) -> None:
+    monkeypatch.delenv("LASTFM_API_KEY", raising=False)
+    monkeypatch.setattr(
+        sifter_route,
+        "get_playlist_for_session",
+        lambda session_id, playlist_id: {"id": playlist_id, "name": "Mix"},
+    )
+    monkeypatch.setattr(
+        sifter_route,
+        "fetch_my_playlists",
+        lambda session_id, max_playlists: [
+            {"id": "src", "name": "Mix"},
+            {"id": "jazz", "name": "Jazz Classics"},
+        ],
+    )
+
+    items_by_playlist = {
+        "src": [*[_rock_item(index) for index in range(4)], _jazz_item(99)],
+        "jazz": [_jazz_item(index) for index in range(4)],
+    }
+    monkeypatch.setattr(
+        sifter_route,
+        "fetch_all_playlist_items",
+        lambda session_id, playlist_id: items_by_playlist[playlist_id],
+    )
+    monkeypatch.setattr(
+        sifter_route, "fetch_genres_by_artist_id", lambda session_id, artist_ids: {}
+    )
+
+    response = client.post(
+        "/api/playlists/src/sift-preview",
+        cookies=SESSION_COOKIE,
+        json={
+            "includeLastFm": True,
+            "includeOutlierDetection": True,
+            "maxComparisonPlaylists": 25,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["sourcePlaylistId"] == "src"
+    assert payload["sourcePlaylistName"] == "Mix"
+    assert payload["enrichment"]["lastFmEnabled"] is False
+    assert len(payload["suggestions"]) == 5
+
+    by_uri = {
+        suggestion["trackUri"]: suggestion for suggestion in payload["suggestions"]
+    }
+    jazzy = by_uri["spotify:track:jazz99"]
+    assert jazzy["action"] == "copy_to_playlist"
+    assert jazzy["targetPlaylistId"] == "jazz"
+    assert any(
+        "Last.fm enrichment unavailable" in reason for reason in jazzy["reasons"]
+    )
+    assert by_uri["spotify:track:rock0"]["action"] == "keep"
+
+
+def test_sift_preview_skips_unreadable_comparison_playlists(monkeypatch) -> None:
+    monkeypatch.delenv("LASTFM_API_KEY", raising=False)
+    monkeypatch.setattr(
+        sifter_route,
+        "get_playlist_for_session",
+        lambda session_id, playlist_id: {"id": playlist_id, "name": "Mix"},
+    )
+    monkeypatch.setattr(
+        sifter_route,
+        "fetch_my_playlists",
+        lambda session_id, max_playlists: [
+            {"id": "src", "name": "Mix"},
+            {"id": "forbidden", "name": "Someone else's"},
+        ],
+    )
+
+    def fake_fetch_items(session_id, playlist_id):
+        if playlist_id == "forbidden":
+            raise SpotifyClientError(status_code=403, message="Forbidden")
+        return [_rock_item(0)]
+
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", fake_fetch_items)
+    monkeypatch.setattr(
+        sifter_route, "fetch_genres_by_artist_id", lambda session_id, artist_ids: {}
+    )
+
+    response = client.post(
+        "/api/playlists/src/sift-preview", cookies=SESSION_COOKIE, json={}
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload["suggestions"]) == 1
+    assert payload["suggestions"][0]["action"] == "keep"
+
+
+def test_sift_apply_requires_session_cookie() -> None:
+    response = client.post("/api/sift/apply", json={"sourcePlaylistId": "src"})
+
+    assert response.status_code == 401
+
+
+def test_sift_apply_copies_in_chunks_of_100(monkeypatch) -> None:
+    add_calls: list[dict] = []
+
+    def fake_add_items(session_id, playlist_id, uris):
+        add_calls.append({"playlist_id": playlist_id, "uris": uris})
+        return {"snapshot_id": f"snap-{len(add_calls)}"}
+
+    monkeypatch.setattr(
+        sifter_route, "add_items_to_playlist_for_session", fake_add_items
+    )
+
+    copies = [
+        {"trackUri": f"spotify:track:{index}", "targetPlaylistId": "target-1"}
+        for index in range(150)
+    ]
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={"sourcePlaylistId": "src", "copies": copies},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["copied"] == [
+        {
+            "targetPlaylistId": "target-1",
+            "addedTrackCount": 150,
+            "snapshotIds": ["snap-1", "snap-2"],
+        }
+    ]
+    assert payload["errors"] == []
+    assert [len(call["uris"]) for call in add_calls] == [100, 50]
+    assert all(call["playlist_id"] == "target-1" for call in add_calls)
+
+
+def test_sift_apply_rejects_copies_to_source_playlist(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sifter_route,
+        "add_items_to_playlist_for_session",
+        _fail_if_called("add_items_to_playlist_for_session"),
+    )
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [{"trackUri": "spotify:track:abc", "targetPlaylistId": "src"}],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["copied"] == []
+    assert payload["errors"] == [
+        {
+            "targetPlaylistId": "src",
+            "message": "Cannot copy a track to its source playlist",
+        }
+    ]
+
+
+def test_sift_apply_creates_new_playlist_and_adds_tracks(monkeypatch) -> None:
+    add_calls: list[dict] = []
+
+    def fake_add_items(session_id, playlist_id, uris):
+        add_calls.append({"playlist_id": playlist_id, "uris": uris})
+        return {"snapshot_id": "snap-1"}
+
+    def fake_create_playlist(session_id, name, description, public):
+        assert name == "ambient"
+        assert public is False
+        return {"id": "new-playlist-1", "name": name}
+
+    monkeypatch.setattr(
+        sifter_route, "add_items_to_playlist_for_session", fake_add_items
+    )
+    monkeypatch.setattr(
+        sifter_route, "create_my_playlist_for_session", fake_create_playlist
+    )
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "newPlaylists": [
+                {"name": "ambient", "trackUris": ["spotify:track:a", "spotify:track:b"]}
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["createdPlaylists"] == [
+        {
+            "playlistId": "new-playlist-1",
+            "name": "ambient",
+            "addedTrackCount": 2,
+            "snapshotIds": ["snap-1"],
+        }
+    ]
+    assert add_calls == [
+        {
+            "playlist_id": "new-playlist-1",
+            "uris": ["spotify:track:a", "spotify:track:b"],
+        }
+    ]
+
+
+def test_sift_apply_reports_per_target_errors(monkeypatch) -> None:
+    def fake_add_items(session_id, playlist_id, uris):
+        if playlist_id == "broken":
+            raise SpotifyClientError(status_code=404, message="Playlist not found")
+        return {"snapshot_id": "snap-1"}
+
+    monkeypatch.setattr(
+        sifter_route, "add_items_to_playlist_for_session", fake_add_items
+    )
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [
+                {"trackUri": "spotify:track:a", "targetPlaylistId": "broken"},
+                {"trackUri": "spotify:track:b", "targetPlaylistId": "healthy"},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["copied"] == [
+        {"targetPlaylistId": "healthy", "addedTrackCount": 1, "snapshotIds": ["snap-1"]}
+    ]
+    assert payload["errors"] == [
+        {"targetPlaylistId": "broken", "message": "Playlist not found"}
+    ]
