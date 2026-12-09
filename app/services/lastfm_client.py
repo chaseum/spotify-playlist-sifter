@@ -1,17 +1,19 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from app.core.config import _read_config_value
-from app.services.metadata_cache import get_cached_json, set_cached_json
+from app.services.metadata_cache import get_cached_json, get_cached_many, set_cached_json, set_cached_many
 
 LASTFM_API_BASE_URL = "https://ws.audioscrobbler.com/2.0/"
 TAGS_CACHE_NAMESPACE = "lastfm_track_tags"
 TAGS_TTL_SECONDS = 30 * 24 * 60 * 60
 MAX_TAGS_PER_TRACK = 5
 MIN_TAG_COUNT = 10
+LASTFM_MAX_WORKERS = 3  # Last.fm asks for ~5 req/s; failures drop tags, so stay conservative
 
 
 @dataclass
@@ -144,3 +146,57 @@ def get_track_tags_cached(
 
     set_cached_json(TAGS_CACHE_NAMESPACE, cache_key, tags, TAGS_TTL_SECONDS)
     return tags
+
+
+def _tag_cache_key(artist_name: str, track_name: str) -> str:
+    return f"{artist_name.strip().casefold()}|{track_name.strip().casefold()}"
+
+
+def get_tracks_tags_cached(
+    lookups: list[tuple[str, str]],
+    stats: LastFmStats,
+    request_budget: int | None = None,
+) -> list[list[str]]:
+    """Batch form of get_track_tags_cached: one cache read, concurrent misses, one write.
+
+    Results align with `lookups`. Duplicate tracks are fetched once; the budget
+    applies to unique misses in first-seen order, as in the sequential version.
+    """
+    results: list[list[str]] = [[] for _ in lookups]
+    if not stats.enabled:
+        return results
+
+    keys = [_tag_cache_key(a, t) if a.strip() and t.strip() else None for a, t in lookups]
+    cached = get_cached_many(TAGS_CACHE_NAMESPACE, [k for k in keys if k])
+    tags_by_key = {
+        k: [t for t in v if isinstance(t, str)] for k, v in cached.items() if isinstance(v, list)
+    }
+
+    misses: dict[str, tuple[str, str]] = {}
+    for key, (artist, track) in zip(keys, lookups):
+        if key and key not in tags_by_key:
+            misses.setdefault(key, (artist.strip(), track.strip()))
+    if request_budget is not None:
+        room = max(0, request_budget - stats.requests_made)
+        misses = dict(list(misses.items())[:room])
+
+    def fetch(pair: tuple[str, str]) -> list[str] | None:
+        try:
+            return fetch_track_tags(lastfm_api_key(), *pair)
+        except LastFmError:
+            return None
+
+    if misses:
+        with ThreadPoolExecutor(max_workers=LASTFM_MAX_WORKERS) as pool:
+            fetched = list(pool.map(fetch, misses.values()))
+        stats.requests_made += len(misses)
+        stats.failures += fetched.count(None)
+        new_tags = {k: v for k, v in zip(misses, fetched) if v is not None}
+        set_cached_many(TAGS_CACHE_NAMESPACE, new_tags, TAGS_TTL_SECONDS)
+        tags_by_key.update(new_tags)
+
+    for i, key in enumerate(keys):
+        if key in tags_by_key:
+            results[i] = tags_by_key[key]
+    stats.cache_hits += sum(1 for k in keys if k in cached)
+    return results

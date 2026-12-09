@@ -17,3 +17,7 @@
 *.zip
 *.tar
 *.gz
+
+# Personal playlist exports for the offline eval harness
+eval_fixture*.json
+charts/

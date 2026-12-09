@@ -1,4 +1,7 @@
+import json
+
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import app.api.routes.sifter as sifter_route
@@ -15,6 +18,13 @@ def _fail_if_called(name):
         raise AssertionError(f"{name} must not be called by this endpoint")
 
     return _fail
+
+
+@pytest.fixture(autouse=True)
+def no_audio_network(monkeypatch):
+    import app.services.playlist_analysis as playlist_analysis
+
+    monkeypatch.setattr(playlist_analysis, "get_audio_features", lambda pairs: {})
 
 
 @pytest.fixture(autouse=True)
@@ -164,7 +174,7 @@ def test_sift_preview_returns_suggestions_without_mutation(monkeypatch) -> None:
         suggestion["trackUri"]: suggestion for suggestion in payload["suggestions"]
     }
     jazzy = by_uri["spotify:track:jazz99"]
-    assert jazzy["action"] == "copy_to_playlist"
+    assert jazzy["action"] == "possible_outlier"  # fits Jazz Classics, not this rock mix
     assert jazzy["targetPlaylistId"] == "jazz"
     assert any(
         "Last.fm enrichment unavailable" in reason for reason in jazzy["reasons"]
@@ -354,3 +364,64 @@ def test_sift_apply_reports_per_target_errors(monkeypatch) -> None:
     assert payload["errors"] == [
         {"targetPlaylistId": "broken", "message": "Playlist not found"}
     ]
+
+
+def _stream_events(response) -> list[dict]:
+    return [json.loads(line) for line in response.text.splitlines() if line]
+
+
+def test_sift_preview_stream_emits_progress_then_result(monkeypatch) -> None:
+    def fake_build(session_id, playlist_id, payload, report):
+        report(10, "Reading")
+        report(90, "Scoring")
+        return {"suggestions": []}
+
+    monkeypatch.setattr(sifter_route, "_build_sift_preview", fake_build)
+    response = client.post(
+        "/api/playlists/src/sift-preview/stream", json={}, cookies=SESSION_COOKIE
+    )
+
+    events = _stream_events(response)
+    assert [e["type"] for e in events] == ["progress", "progress", "result"]
+    assert [e["percent"] for e in events[:2]] == [10, 90]
+    assert events[-1]["result"] == {"suggestions": []}
+
+
+def test_sift_preview_stream_reports_errors_and_ends(monkeypatch) -> None:
+    def fake_build(*args, **kwargs):
+        raise HTTPException(status_code=401, detail="Not authorized")
+
+    monkeypatch.setattr(sifter_route, "_build_sift_preview", fake_build)
+    response = client.post(
+        "/api/playlists/src/sift-preview/stream", json={}, cookies=SESSION_COOKIE
+    )
+    events = _stream_events(response)
+
+    assert events == [{"type": "error", "status": 401, "detail": "Not authorized"}]
+
+
+def test_sift_preview_stream_requires_session_cookie() -> None:
+    response = client.post("/api/playlists/src/sift-preview/stream", json={})
+
+    assert response.status_code == 401
+
+
+def test_list_all_playlists_returns_trimmed_items(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sifter_route,
+        "fetch_my_playlists",
+        lambda session_id, max_playlists: [
+            {"id": "a", "name": "Heapsort", "images": ["big"], "owner": {"display_name": "me"}}
+        ],
+    )
+
+    response = client.get("/api/playlists", cookies=SESSION_COOKIE)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [{"id": "a", "name": "Heapsort", "owner": {"display_name": "me"}}]
+    }
+
+
+def test_list_all_playlists_requires_session_cookie() -> None:
+    assert client.get("/api/playlists").status_code == 401

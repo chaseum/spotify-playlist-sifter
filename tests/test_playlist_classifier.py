@@ -84,7 +84,7 @@ def test_classify_playlist_suggests_copy_and_keep() -> None:
         ],
     )
 
-    result = classify_playlist(source, [jazz])
+    result = classify_playlist(source, [jazz], include_outlier_detection=False)
 
     by_uri = {
         suggestion["trackUri"]: suggestion for suggestion in result["suggestions"]
@@ -131,8 +131,8 @@ def test_classify_track_flags_possible_outlier() -> None:
     suggestion = _classify_track(
         track,
         vector,
-        current_fit=0.2,
-        other_centroids=[("p2", "Other", {"a": 0.68})],
+        current_fit=0.05,
+        other_centroids=[("p2", "Other", {"a": 0.6})],
         include_outlier_detection=True,
     )
 
@@ -150,8 +150,8 @@ def test_classify_track_outlier_detection_can_be_disabled() -> None:
     suggestion = _classify_track(
         track,
         vector,
-        current_fit=0.2,
-        other_centroids=[("p2", "Other", {"a": 0.68})],
+        current_fit=0.05,
+        other_centroids=[("p2", "Other", {"a": 0.45})],
         include_outlier_detection=False,
     )
 
@@ -168,8 +168,8 @@ def test_classify_track_keeps_when_other_fit_is_weak() -> None:
     suggestion = _classify_track(
         track,
         vector,
-        current_fit=0.3,
-        other_centroids=[("p2", "Other", {"a": 0.4})],
+        current_fit=0.1,
+        other_centroids=[("p2", "Other", {"a": 0.25})],
         include_outlier_detection=True,
     )
 
@@ -238,3 +238,147 @@ def test_suggest_new_playlists_requires_three_tracks() -> None:
     assert all(
         entry["action"] == "no_strong_fit" for entry in suggestions_by_uri.values()
     )
+
+
+def test_never_suggests_copying_to_a_playlist_that_already_has_the_track() -> None:
+    shared = _track("spotify:track:shared", dict(JAZZ_TOKENS))
+    source = PlaylistTracks(
+        playlist_id="src",
+        name="Mix",
+        tracks=[
+            *[_track(f"spotify:track:rock{i}", dict(ROCK_TOKENS)) for i in range(4)],
+            shared,
+        ],
+    )
+    jazz = PlaylistTracks(
+        playlist_id="jazz",
+        name="Jazz",
+        tracks=[
+            shared,
+            *[_track(f"spotify:track:jazz{i}", dict(JAZZ_TOKENS)) for i in range(3)],
+        ],
+    )
+
+    suggestion = {
+        s["trackUri"]: s for s in classify_playlist(source, [jazz])["suggestions"]
+    }["spotify:track:shared"]
+
+    assert suggestion["action"] != "copy_to_playlist"
+    assert suggestion["targetPlaylistId"] != "jazz"
+    assert suggestion["alternatives"] == []
+
+
+def _library() -> tuple[list[PlaylistTracks], PlaylistTracks]:
+    """Two coherent playlists plus a no-topic bin that mixes both styles."""
+    rock = PlaylistTracks(
+        "rock", "Rock", [_track(f"r{i}", {**ROCK_TOKENS, f"album:r{i}": 1.0}) for i in range(30)]
+    )
+    jazz = PlaylistTracks(
+        "jazz", "Jazz", [_track(f"j{i}", {**JAZZ_TOKENS, f"album:j{i}": 1.0}) for i in range(30)]
+    )
+    # A DJ-style bin: tracks that look like the other playlists, but are filed only here.
+    bin_ = PlaylistTracks(
+        "bin", "Random bin",
+        [
+            _track(f"b{i}", {**(ROCK_TOKENS if i % 2 else JAZZ_TOKENS), f"album:b{i}": 1.0})
+            for i in range(15)
+        ],
+    )
+    return [rock, jazz], bin_
+
+
+def test_playlist_with_no_coherent_topic_is_never_a_target() -> None:
+    (rock, jazz), bin_ = _library()
+    source = PlaylistTracks("src", "Mix", [_track("x", dict(ROCK_TOKENS))])
+
+    result = classify_playlist(source, [rock, jazz, bin_])
+
+    assert result["ignoredPlaylistNames"] == ["Random bin"]
+    suggestion = result["suggestions"][0]
+    assert "bin" not in [a["playlistId"] for a in suggestion["alternatives"]]
+
+
+def test_source_without_a_topic_is_never_flagged_for_outliers() -> None:
+    (rock, jazz), bin_ = _library()
+
+    result = classify_playlist(bin_, [rock, jazz])
+
+    assert result["sourceHasTopic"] is False
+    assert all(s["action"] != "possible_outlier" for s in result["suggestions"])
+
+
+def test_one_playlist_alone_has_nothing_to_compare() -> None:
+    source = PlaylistTracks("src", "Mix", [_track("a", dict(ROCK_TOKENS)), _track("b", dict(JAZZ_TOKENS))])
+
+    suggestions = classify_playlist(source, [])["suggestions"]
+
+    assert all(s["currentFit"] == 0 for s in suggestions)
+
+
+def test_alternatives_are_ranked_by_fit() -> None:
+    source = PlaylistTracks(
+        playlist_id="src",
+        name="Mix",
+        tracks=[_track("spotify:track:x", {**JAZZ_TOKENS, "genre:rock": 1.0})],
+    )
+    jazz = PlaylistTracks("jazz", "Jazz", [_track("j", dict(JAZZ_TOKENS))])
+    rock = PlaylistTracks("rock", "Rock", [_track("r", dict(ROCK_TOKENS))])
+
+    alternatives = classify_playlist(source, [rock, jazz])["suggestions"][0][
+        "alternatives"
+    ]
+
+    assert [a["playlistId"] for a in alternatives] == ["jazz", "rock"]
+    assert alternatives[0]["fit"] > alternatives[1]["fit"]
+
+
+def test_track_already_in_a_fitting_playlist_is_kept_not_made_a_new_playlist() -> None:
+    sza = {"artist:sza": 3.0, "genre:r&b": 2.0}
+    shared = [_track(f"spotify:track:sza{i}", dict(sza)) for i in range(4)]
+    source = PlaylistTracks("src", "Mix", [*shared, _track("spotify:track:x", {"genre:polka": 2.0})])
+    sza_playlist = PlaylistTracks("szad", "sza discography", list(shared))
+
+    result = classify_playlist(source, [sza_playlist])
+
+    by_uri = {s["trackUri"]: s for s in result["suggestions"]}
+    assert by_uri["spotify:track:sza0"]["action"] == "keep"
+    assert "Already in sza discography" in " ".join(by_uri["spotify:track:sza0"]["reasons"])
+    assert result["newPlaylistSuggestions"] == []
+
+
+def test_local_files_do_not_match_playlists_on_the_local_flag_alone() -> None:
+    local = _track("spotify:local:a", {"local:true": 0.25})
+    source = PlaylistTracks("src", "Mix", [local])
+    lana = PlaylistTracks(
+        "lana", "LANA", [_track("spotify:local:b", {"local:true": 0.25})]
+    )
+
+    suggestion = classify_playlist(source, [lana])["suggestions"][0]
+
+    assert suggestion["action"] != "copy_to_playlist"
+    assert suggestion["bestOtherFit"] == 0
+
+
+def test_track_with_only_bucket_tokens_is_never_matched() -> None:
+    bare = {"duration:medium": 0.5, "local:true": 0.25}
+    source = PlaylistTracks("src", "Mix", [_track("spotify:local:a", dict(bare))])
+    lana = PlaylistTracks("lana", "LANA", [_track("spotify:local:b", dict(bare))])
+
+    suggestion = classify_playlist(source, [lana])["suggestions"][0]
+
+    assert suggestion["action"] == "no_strong_fit"
+    assert suggestion["targetPlaylistId"] is None
+
+
+def test_new_playlists_prefer_artist_groups_over_a_broad_genre() -> None:
+    unmatched, by_uri = [], {}
+    for artist, count in (("travis", 3), ("kanye", 3)):
+        for i in range(count):
+            uri = f"spotify:track:{artist}{i}"
+            track = _track(uri, {f"artist:{artist}": 3.0, "genre:rap": 2.0})
+            unmatched.append((track, vectorize(track["tokens"], idf={})))
+            by_uri[uri] = {"trackUri": uri, "action": "no_strong_fit", "reasons": []}
+
+    names = {p["suggestedName"] for p in _suggest_new_playlists(unmatched, by_uri)}
+
+    assert names == {"Travis", "Kanye"}

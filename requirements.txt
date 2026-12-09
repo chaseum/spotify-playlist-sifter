@@ -13,3 +13,5 @@ scikit-learn
 torch>=1.7
 recbole
 ruff
+soundfile
+librosa

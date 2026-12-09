@@ -780,3 +780,31 @@ def test_create_my_playlist_for_session_does_not_refresh_on_403(monkeypatch) -> 
     assert exc_info.value.auth_error is False
     assert exc_info.value.message == "Insufficient client scope"
     assert state["refresh_called"] is False
+
+
+def test_spotify_request_retries_on_429_then_succeeds(monkeypatch) -> None:
+    attempts = {"n": 0}
+
+    def fake_once(path, access_token, method="GET", json_payload=None):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise spotify_client.SpotifyClientError(429, "slow down", retry_after=0)
+        return {"ok": True}
+
+    monkeypatch.setattr(spotify_client, "_spotify_request_json_once", fake_once)
+    monkeypatch.setattr(spotify_client.time, "sleep", lambda s: None)
+
+    assert spotify_client._spotify_request_json("/v1/me", "tok") == {"ok": True}
+    assert attempts["n"] == 3
+
+
+def test_spotify_request_gives_up_after_retry_limit(monkeypatch) -> None:
+    def always_429(*args, **kwargs):
+        raise spotify_client.SpotifyClientError(429, "slow down")
+
+    monkeypatch.setattr(spotify_client, "_spotify_request_json_once", always_429)
+    monkeypatch.setattr(spotify_client.time, "sleep", lambda s: None)
+
+    with pytest.raises(spotify_client.SpotifyClientError) as info:
+        spotify_client._spotify_request_json("/v1/me", "tok")
+    assert info.value.status_code == 429

@@ -71,3 +71,20 @@ def test_api_config_uses_default_scopes_when_missing(monkeypatch) -> None:
         "user-read-private user-read-email playlist-modify-private "
         "playlist-modify-public user-library-read user-library-modify"
     )
+
+
+def test_default_scopes_can_read_private_playlists(monkeypatch, tmp_path) -> None:
+    import importlib
+
+    from app.core import config
+
+    monkeypatch.chdir(tmp_path)  # no .env here, so defaults apply
+    monkeypatch.delenv("SPOTIFY_SCOPES", raising=False)
+    try:
+        scopes = importlib.reload(config).settings.spotify_scopes.split()
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+    assert "playlist-read-private" in scopes
+    assert "playlist-read-collaborative" in scopes

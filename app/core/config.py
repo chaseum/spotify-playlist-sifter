@@ -55,7 +55,8 @@ settings = Settings(
     spotify_scopes=_first_non_empty(
         _read_config_value("SPOTIFY_SCOPES"),
         (
-            "user-read-private user-read-email playlist-modify-private "
+            "user-read-private user-read-email playlist-read-private "
+            "playlist-read-collaborative playlist-modify-private "
             "playlist-modify-public user-library-read user-library-modify"
         ),
     ),

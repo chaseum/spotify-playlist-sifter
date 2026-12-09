@@ -98,3 +98,40 @@ def test_extract_tag_names_filters_low_counts() -> None:
 def test_extract_tag_names_handles_missing_payload() -> None:
     assert lastfm_client._extract_tag_names({}) == []
     assert lastfm_client._extract_tag_names({"toptags": {}}) == []
+
+
+def test_batch_dedupes_fetches_once_and_aligns_results(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def fake_fetch(api_key, artist_name, track_name):
+        calls.append(track_name)
+        if track_name == "Bad":
+            raise LastFmError("down")
+        return [track_name.lower()]
+
+    monkeypatch.setattr(lastfm_client, "fetch_track_tags", fake_fetch)
+    stats = LastFmStats(enabled=True)
+
+    lookups = [("A", "Song"), ("A", "Bad"), ("a", "song"), ("B", "Other")]
+    assert lastfm_client.get_tracks_tags_cached(lookups, stats) == [
+        ["song"], [], ["song"], ["other"],
+    ]
+    assert sorted(calls) == ["Bad", "Other", "Song"]
+    assert (stats.requests_made, stats.failures) == (3, 1)
+
+    # Successes are cached; the failure is retried next run.
+    calls.clear()
+    lastfm_client.get_tracks_tags_cached(lookups, stats)
+    assert calls == ["Bad"]
+
+
+def test_batch_budget_limits_unique_misses(monkeypatch) -> None:
+    monkeypatch.setattr(lastfm_client, "fetch_track_tags", lambda *a: ["x"])
+    stats = LastFmStats(enabled=True)
+
+    out = lastfm_client.get_tracks_tags_cached(
+        [("A", "1"), ("A", "2"), ("A", "3")], stats, request_budget=2
+    )
+
+    assert out == [["x"], ["x"], []]
+    assert stats.requests_made == 2

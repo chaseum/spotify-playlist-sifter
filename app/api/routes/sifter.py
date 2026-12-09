@@ -1,4 +1,12 @@
+import json
+import queue
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.services.lastfm_client import LastFmStats, is_lastfm_enabled
@@ -21,12 +29,14 @@ from app.services.spotify_client import (
 
 SESSION_COOKIE_NAME = "spotify_session_id"
 ADD_ITEMS_CHUNK_SIZE = 100
+FETCH_WORKERS = 4
 
 router = APIRouter(tags=["sifter"])
 
 
 class SiftPreviewRequest(BaseModel):
     includeLastFm: bool = True
+    includeAudio: bool = True
     includeOutlierDetection: bool = True
     maxComparisonPlaylists: int = Field(default=25, ge=1, le=50)
 
@@ -98,17 +108,91 @@ def _load_playlist_tracks(
     )
 
 
-@router.post("/api/playlists/{playlist_id}/sift-preview")
-def sift_preview(
-    playlist_id: str, request: Request, payload: SiftPreviewRequest
-) -> dict:
+ALL_PLAYLISTS_LIMIT = 200
+EVAL_FIXTURE_PATH = Path("data/eval_fixture.json")  # gitignored: personal listening data
+
+
+@router.get("/api/playlists")
+def list_all_playlists(request: Request) -> dict:
+    """All of the user's playlists (not one page), so the UI can search them by name."""
     session_id = _require_session_id(request)
+    try:
+        playlists = fetch_my_playlists(session_id, max_playlists=ALL_PLAYLISTS_LIMIT)
+    except SpotifyClientError as exc:
+        raise _http_error(exc) from exc
+    keep = ("id", "name", "owner", "items", "tracks")
+    return {"items": [{k: p[k] for k in keep if k in p} for p in playlists]}
+
+
+@router.post("/api/sift/export-eval-fixture")
+def export_eval_fixture(request: Request) -> dict:
+    """Write every playlist's tracks and tokens to a local file for ml/sifter_eval.py."""
+    session_id = _require_session_id(request)
+    try:
+        playlists = fetch_my_playlists(session_id, max_playlists=ALL_PLAYLISTS_LIMIT)
+        playlists = [p for p in playlists if isinstance(p.get("id"), str) and p["id"]]
+
+        def load(playlist: dict) -> list[dict] | None:
+            try:
+                items = fetch_all_playlist_items(session_id, playlist["id"])
+            except SpotifyClientError as exc:
+                if exc.auth_error:
+                    raise
+                return None
+            return [p for p in (normalize_track(item) for item in items) if p]
+
+        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+            loaded = list(pool.map(load, playlists))
+        readable = [(p, profiles) for p, profiles in zip(playlists, loaded) if profiles is not None]
+        all_profiles = [profile for _, profiles in readable for profile in profiles]
+        genres = fetch_genres_by_artist_id(
+            session_id, [a for profile in all_profiles for a in profile["artist_ids"]]
+        )
+        enrich_profiles(
+            session_id, all_profiles, LastFmStats(enabled=False), genres_by_artist_id=genres
+        )
+    except SpotifyClientError as exc:
+        raise _http_error(exc) from exc
+
+    fixture = [
+        {
+            "id": playlist["id"],
+            "name": str(playlist.get("name") or "Untitled playlist"),
+            "tracks": [
+                {
+                    "uri": profile["uri"],
+                    "name": profile["name"],
+                    "artists": profile["artist_names"],
+                    "isrc": profile.get("isrc"),
+                    "tokens": track_tokens(profile),
+                }
+                for profile in profiles
+            ],
+        }
+        for playlist, profiles in readable
+    ]
+    EVAL_FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    EVAL_FIXTURE_PATH.write_text(json.dumps(fixture), encoding="utf-8")
+    return {
+        "path": str(EVAL_FIXTURE_PATH),
+        "playlists": len(fixture),
+        "tracks": sum(len(p["tracks"]) for p in fixture),
+    }
+
+
+def _build_sift_preview(
+    session_id: str,
+    playlist_id: str,
+    payload: SiftPreviewRequest,
+    report: Callable[[int, str], None] = lambda percent, message: None,
+) -> dict:
     stats = LastFmStats(enabled=payload.includeLastFm and is_lastfm_enabled())
 
     try:
         source_playlist = get_playlist_for_session(
             session_id=session_id, playlist_id=playlist_id
         )
+        report(3, "Listing your playlists")
         playlists = fetch_my_playlists(
             session_id, max_playlists=payload.maxComparisonPlaylists + 1
         )
@@ -121,6 +205,7 @@ def sift_preview(
             and playlist["id"] != playlist_id
         ][: payload.maxComparisonPlaylists]
 
+        report(8, "Reading the selected playlist")
         source_items = fetch_all_playlist_items(session_id, playlist_id)
         source_profiles = [
             profile
@@ -128,19 +213,34 @@ def sift_preview(
             if profile
         ]
 
-        comparison_profiles: dict[str, list[dict]] = {}
-        for playlist in comparison_playlists:
+        loaded_count = 0
+        count_lock = threading.Lock()
+
+        def load_profiles(playlist: dict) -> list[dict] | None:
+            nonlocal loaded_count
             try:
                 items = fetch_all_playlist_items(session_id, playlist["id"])
             except SpotifyClientError as exc:
                 if exc.auth_error:
                     raise
-                continue
-            comparison_profiles[playlist["id"]] = [
-                profile
-                for profile in (normalize_track(item) for item in items)
-                if profile
-            ]
+                return None
+            finally:
+                with count_lock:
+                    loaded_count += 1
+                    done = loaded_count
+                report(
+                    12 + 58 * done // len(comparison_playlists),
+                    f"Reading comparison playlists ({done}/{len(comparison_playlists)})",
+                )
+            return [p for p in (normalize_track(item) for item in items) if p]
+
+        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+            loaded = list(pool.map(load_profiles, comparison_playlists))
+        comparison_profiles: dict[str, list[dict]] = {
+            playlist["id"]: profiles
+            for playlist, profiles in zip(comparison_playlists, loaded)
+            if profiles is not None
+        }
 
         all_profiles = source_profiles + [
             profile for profiles in comparison_profiles.values() for profile in profiles
@@ -148,14 +248,20 @@ def sift_preview(
         all_artist_ids = [
             artist_id for profile in all_profiles for artist_id in profile["artist_ids"]
         ]
+        report(72, "Looking up artist genres")
         genres_by_artist_id = fetch_genres_by_artist_id(session_id, all_artist_ids)
 
+        if payload.includeAudio:
+            report(78, "Analyzing audio (Deezer previews + ReccoBeats)")
+        if payload.includeLastFm and stats.enabled:
+            report(88, "Fetching Last.fm tags")
         enrich_profiles(
             session_id=session_id,
             profiles=all_profiles,
             stats=stats,
             include_lastfm=payload.includeLastFm,
             genres_by_artist_id=genres_by_artist_id,
+            include_audio=payload.includeAudio,
         )
     except SpotifyClientError as exc:
         raise _http_error(exc) from exc
@@ -181,6 +287,7 @@ def sift_preview(
         if playlist["id"] in comparison_profiles
     ]
 
+    report(95, "Scoring tracks")
     result = classify_playlist(
         source=source,
         others=others,
@@ -193,6 +300,46 @@ def sift_preview(
                 "Last.fm enrichment unavailable, so this used Spotify metadata only."
             )
     return result
+
+
+@router.post("/api/playlists/{playlist_id}/sift-preview")
+def sift_preview(
+    playlist_id: str, request: Request, payload: SiftPreviewRequest
+) -> dict:
+    session_id = _require_session_id(request)
+    return _build_sift_preview(session_id, playlist_id, payload)
+
+
+@router.post("/api/playlists/{playlist_id}/sift-preview/stream")
+def sift_preview_stream(
+    playlist_id: str, request: Request, payload: SiftPreviewRequest
+) -> StreamingResponse:
+    """Same work as sift-preview, as newline-delimited JSON progress events."""
+    session_id = _require_session_id(request)
+    events: queue.Queue[dict] = queue.Queue()
+
+    def report(percent: int, message: str) -> None:
+        events.put({"type": "progress", "percent": percent, "message": message})
+
+    def work() -> None:
+        try:
+            result = _build_sift_preview(session_id, playlist_id, payload, report)
+            events.put({"type": "result", "result": result})
+        except HTTPException as exc:
+            events.put({"type": "error", "status": exc.status_code, "detail": exc.detail})
+        except Exception:  # noqa: BLE001 - the stream must always terminate
+            events.put({"type": "error", "status": 500, "detail": "Sift preview failed"})
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def stream():
+        while True:
+            event = events.get()
+            yield json.dumps(event) + "\n"
+            if event["type"] != "progress":
+                return
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 def _chunked(values: list[str], chunk_size: int) -> list[list[str]]:
