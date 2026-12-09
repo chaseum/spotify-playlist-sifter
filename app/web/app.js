@@ -7,6 +7,7 @@ const connectedStepElement = document.getElementById("connected-step");
 const connectedDisplayNameElement = document.getElementById("connected-display-name");
 const playlistsStatusElement = document.getElementById("playlists-status");
 const playlistsListElement = document.getElementById("playlists-list");
+const playlistsSearchInput = document.getElementById("playlists-search");
 const playlistsPrevButton = document.getElementById("playlists-prev-button");
 const playlistsNextButton = document.getElementById("playlists-next-button");
 const playlistsPageSummaryElement = document.getElementById("playlists-page-summary");
@@ -523,6 +524,17 @@ function renderPlaylists() {
         });
       }
       itemElement.appendChild(selectButton);
+      if (playlistId) {
+        const siftButton = document.createElement("button");
+        siftButton.type = "button";
+        siftButton.textContent = "Sift";
+        siftButton.title = "Select this playlist and preview where its tracks belong";
+        siftButton.disabled = playlistState.loading || sifterState.busy;
+        siftButton.addEventListener("click", () => {
+          void siftPlaylist(playlist);
+        });
+        itemElement.appendChild(siftButton);
+      }
       playlistsListElement.appendChild(itemElement);
     }
   }
@@ -1044,6 +1056,69 @@ async function loadSelectedPlaylistItems(playlist) {
   }
 }
 
+// Playlist search: the picker is paged by Spotify (10 at a time), so searching loads the
+// full list once and filters it here by name.
+let allPlaylistsCache = null;
+let filteredPlaylists = null;
+
+function showFilteredPlaylists(offset) {
+  const start = clampPlaylistOffset(offset);
+  playlistRequestSequence += 1;
+  resetPlaylistItemsState();
+  playlistState.loading = false;
+  playlistState.error = "";
+  playlistState.limit = PLAYLISTS_PAGE_LIMIT;
+  playlistState.offset = start;
+  playlistState.total = filteredPlaylists.length;
+  playlistState.items = filteredPlaylists.slice(start, start + PLAYLISTS_PAGE_LIMIT);
+  renderPlaylists();
+}
+
+async function searchPlaylists() {
+  const query = playlistsSearchInput ? playlistsSearchInput.value.trim().toLowerCase() : "";
+  if (!query) {
+    filteredPlaylists = null;
+    allPlaylistsCache = null;
+    await loadMyPlaylists(0, { clearHighlight: true });
+    return;
+  }
+
+  if (allPlaylistsCache === null) {
+    playlistState.loading = true;
+    playlistState.error = "";
+    renderPlaylists();
+    try {
+      const payload = await apiFetch("/api/playlists", { method: "GET" });
+      allPlaylistsCache = payload && Array.isArray(payload.items) ? payload.items : [];
+    } catch (error) {
+      playlistState.loading = false;
+      playlistState.error = error && error.message ? error.message : "Failed to load playlists.";
+      renderPlaylists();
+      return;
+    }
+  }
+
+  // Ignore a stale result if the user kept typing while the list loaded.
+  const current = playlistsSearchInput ? playlistsSearchInput.value.trim().toLowerCase() : "";
+  if (current !== query) {
+    return;
+  }
+  filteredPlaylists = allPlaylistsCache.filter((playlist) =>
+    getPlaylistName(playlist).toLowerCase().includes(query),
+  );
+  showFilteredPlaylists(0);
+}
+
+async function siftPlaylist(playlist) {
+  if (sifterState.busy) {
+    return;
+  }
+  await loadSelectedPlaylistItems(playlist);
+  if (playlistItemsState.selectedPlaylistId === getPlaylistId(playlist)) {
+    await previewSiftSuggestions();
+  }
+}
+
 async function loadMyPlaylists(offset = 0, { clearHighlight = false } = {}) {
   const requestedOffset = clampPlaylistOffset(offset);
   const requestSequence = playlistRequestSequence + 1;
@@ -1178,16 +1253,29 @@ if (disconnectButton) {
 }
 if (playlistsPrevButton) {
   playlistsPrevButton.addEventListener("click", () => {
-    void loadMyPlaylists(Math.max(0, playlistState.offset - playlistState.limit), {
-      clearHighlight: true,
-    });
+    const previousOffset = Math.max(0, playlistState.offset - playlistState.limit);
+    if (filteredPlaylists) {
+      showFilteredPlaylists(previousOffset);
+      return;
+    }
+    void loadMyPlaylists(previousOffset, { clearHighlight: true });
   });
 }
 if (playlistsNextButton) {
   playlistsNextButton.addEventListener("click", () => {
-    void loadMyPlaylists(playlistState.offset + playlistState.limit, {
-      clearHighlight: true,
-    });
+    const nextOffset = playlistState.offset + playlistState.limit;
+    if (filteredPlaylists) {
+      showFilteredPlaylists(nextOffset);
+      return;
+    }
+    void loadMyPlaylists(nextOffset, { clearHighlight: true });
+  });
+}
+if (playlistsSearchInput) {
+  let searchTimer = null;
+  playlistsSearchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void searchPlaylists(), 200);
   });
 }
 if (createPlaylistFormElement) {
@@ -1230,6 +1318,7 @@ async function initializeApp() {
 const sifterAnalyzeButton = document.getElementById("sifter-analyze-button");
 const sifterPreviewButton = document.getElementById("sifter-preview-button");
 const sifterStatusElement = document.getElementById("sifter-status");
+const sifterProgressElement = document.getElementById("sifter-progress");
 const sifterAnalysisElement = document.getElementById("sifter-analysis");
 const sifterSuggestionsElement = document.getElementById("sifter-suggestions");
 const sifterNewPlaylistsElement = document.getElementById("sifter-new-playlists");
@@ -1267,6 +1356,67 @@ async function apiSiftPreview(playlistId, options = {}) {
       ...options,
     }),
   });
+}
+
+// Streams newline-delimited JSON events; calls onProgress({percent, message}) and resolves with the result.
+async function apiSiftPreviewStream(playlistId, onProgress, options = {}) {
+  let response;
+  try {
+    response = await fetch(`/api/playlists/${encodeURIComponent(playlistId)}/sift-preview/stream`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        includeLastFm: true,
+        includeOutlierDetection: true,
+        maxComparisonPlaylists: 25,
+        ...options,
+      }),
+    });
+  } catch (error) {
+    throw { status: 0, message: "Network request failed" };
+  }
+  if (!response.ok || !response.body) {
+    const payload = await parseJsonSafe(response);
+    throw {
+      status: response.status,
+      message: getErrorMessage(payload, `Request failed with status ${response.status}`),
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result = null;
+  const handleLine = (line) => {
+    if (!line.trim()) {
+      return;
+    }
+    const event = JSON.parse(line);
+    if (event.type === "progress") {
+      onProgress(event);
+    } else if (event.type === "result") {
+      result = event.result;
+    } else if (event.type === "error") {
+      throw { status: event.status, message: event.detail || "Sift preview failed" };
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    lines.forEach(handleLine);
+    if (done) {
+      break;
+    }
+  }
+  handleLine(buffer);
+  if (result === null) {
+    throw { status: 0, message: "Sift preview ended unexpectedly" };
+  }
+  return result;
 }
 
 async function apiSiftApply(payload) {
@@ -1364,6 +1514,46 @@ function isSelectableSuggestion(suggestion) {
   );
 }
 
+function setSifterCheckboxes(shouldCheck) {
+  const checkboxes = sifterSuggestionsElement
+    ? sifterSuggestionsElement.querySelectorAll('input[data-role="sifter-copy"]')
+    : [];
+  const confidenceByUri = new Map(
+    sifterState.suggestions.map((suggestion) => [suggestion.trackUri, toInteger(suggestion.confidence, 0)]),
+  );
+  for (const checkbox of checkboxes) {
+    checkbox.checked = shouldCheck(confidenceByUri.get(checkbox.dataset.trackUri) || 0);
+  }
+}
+
+function buildSifterToolbar(suggestions) {
+  const toolbar = document.createElement("div");
+
+  const counts = {};
+  for (const suggestion of suggestions) {
+    counts[suggestion.action] = (counts[suggestion.action] || 0) + 1;
+  }
+  const summary = document.createElement("p");
+  summary.textContent = Object.entries(counts)
+    .map(([action, count]) => `${count} ${SIFTER_ACTION_LABELS[action] || action}`)
+    .join(" · ");
+  toolbar.appendChild(summary);
+
+  const buttons = [
+    ["Select all", () => setSifterCheckboxes(() => true)],
+    ["Select none", () => setSifterCheckboxes(() => false)],
+    ["Select 80%+ confidence", () => setSifterCheckboxes((confidence) => confidence >= 80)],
+  ];
+  for (const [label, handler] of buttons) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", handler);
+    toolbar.appendChild(button);
+  }
+  return toolbar;
+}
+
 function renderSifterSuggestions() {
   if (!sifterSuggestionsElement) {
     return;
@@ -1374,6 +1564,8 @@ function renderSifterSuggestions() {
   if (suggestions.length === 0) {
     return;
   }
+
+  sifterSuggestionsElement.appendChild(buildSifterToolbar(suggestions));
 
   const table = document.createElement("table");
   const headerRow = document.createElement("tr");
@@ -1408,7 +1600,24 @@ function renderSifterSuggestions() {
     row.appendChild(actionCell);
 
     const targetCell = document.createElement("td");
-    targetCell.textContent = suggestion.targetPlaylistName || "";
+    const alternatives = Array.isArray(suggestion.alternatives) ? suggestion.alternatives : [];
+    if (isSelectableSuggestion(suggestion) && alternatives.length > 1) {
+      // Let the user send the track to a runner-up playlist instead of the top pick.
+      const targetSelect = document.createElement("select");
+      targetSelect.dataset.trackUri = suggestion.trackUri;
+      targetSelect.dataset.role = "sifter-target";
+      targetSelect.setAttribute("aria-label", `Target playlist for ${suggestion.trackName}`);
+      for (const alternative of alternatives) {
+        const option = document.createElement("option");
+        option.value = alternative.playlistId;
+        option.textContent = `${alternative.playlistName} (${Math.round(alternative.fit * 100)}%)`;
+        option.selected = alternative.playlistId === suggestion.targetPlaylistId;
+        targetSelect.appendChild(option);
+      }
+      targetCell.appendChild(targetSelect);
+    } else {
+      targetCell.textContent = suggestion.targetPlaylistName || "";
+    }
     row.appendChild(targetCell);
 
     const confidenceCell = document.createElement("td");
@@ -1492,8 +1701,17 @@ async function previewSiftSuggestions() {
   setSifterBusy(true);
   setSifterStatus(`Building sift suggestions for ${getSelectedPlaylistName()}... This can take a moment.`);
   setSifterApplyStatus("");
+  if (sifterProgressElement) {
+    sifterProgressElement.value = 0;
+    showElement(sifterProgressElement);
+  }
   try {
-    const preview = await apiSiftPreview(playlistItemsState.selectedPlaylistId);
+    const preview = await apiSiftPreviewStream(playlistItemsState.selectedPlaylistId, (event) => {
+      if (sifterProgressElement) {
+        sifterProgressElement.value = event.percent;
+      }
+      setSifterStatus(`${event.message}... (${event.percent}%)`);
+    });
     sifterState.sourcePlaylistId = playlistItemsState.selectedPlaylistId;
     sifterState.suggestions = Array.isArray(preview.suggestions) ? preview.suggestions : [];
     sifterState.newPlaylistSuggestions = Array.isArray(preview.newPlaylistSuggestions)
@@ -1520,6 +1738,7 @@ async function previewSiftSuggestions() {
       error && typeof error.message === "string" && error.message ? error.message : "Sift preview failed.",
     );
   } finally {
+    hideElement(sifterProgressElement);
     setSifterBusy(false);
   }
 }
@@ -1535,7 +1754,13 @@ function collectSifterApplyPayload() {
   for (const checkbox of copyCheckboxes) {
     const suggestion = suggestionsByUri.get(checkbox.dataset.trackUri);
     if (suggestion && suggestion.targetPlaylistId) {
-      copies.push({ trackUri: suggestion.trackUri, targetPlaylistId: suggestion.targetPlaylistId });
+      const targetSelect = Array.from(
+        sifterSuggestionsElement.querySelectorAll('select[data-role="sifter-target"]'),
+      ).find((select) => select.dataset.trackUri === suggestion.trackUri);
+      copies.push({
+        trackUri: suggestion.trackUri,
+        targetPlaylistId: targetSelect ? targetSelect.value : suggestion.targetPlaylistId,
+      });
     }
   }
 

@@ -1,18 +1,30 @@
-"""Nearest-playlist-centroid classification over metadata token vectors.
+"""Playlist classification: a learned membership model decides, token vectors explain.
 
 Pure logic: no network or filesystem access. Tracks arrive as (profile, tokens)
-pairs produced by playlist_analysis.
+pairs produced by playlist_analysis. Fits are cross-validated probabilities from
+playlist_model, so thresholds below are probabilities, not cosine similarities.
 """
 
 import math
 from dataclasses import dataclass, field
 from typing import Any
 
-COPY_MIN_FIT = 0.72
+import numpy as np
+
+from app.services.playlist_model import membership_probabilities, playlist_coherence
+
+# Cross-validated on a real 30-playlist library: a top probability >= 0.5 was right ~82% of
+# the time (68% of tracks), >= 0.7 ~90% (40% of tracks).
+COPY_MIN_FIT = 0.5
 COPY_MIN_MARGIN = 0.15
-OUTLIER_MAX_CURRENT_FIT = 0.45
-OUTLIER_MIN_OTHER_FIT = 0.65
-WEAK_OTHER_FIT = 0.5
+OUTLIER_MAX_CURRENT_FIT = 0.1
+OUTLIER_MIN_OTHER_FIT = 0.5
+WEAK_OTHER_FIT = 0.3
+# A playlist whose own tracks the model scores barely above chance has no coherent topic
+# (a DJ mix, a random bin): never a target, never flagged. On a real library the two such
+# playlists scored ~0.0-0.01 and the least coherent topical playlist ~0.11.
+NO_TOPIC_MAX_COHERENCE = 0.05
+NO_TOPIC_MIN_TRACKS = 15  # smaller playlists are too short to judge either way
 NEW_PLAYLIST_MIN_TRACKS = 3
 REASON_TOKEN_PREFIXES = {
     "artist": "Shares artists with target playlist",
@@ -21,6 +33,13 @@ REASON_TOKEN_PREFIXES = {
     "album": "Shares albums with target playlist",
 }
 GROUPING_TOKEN_PREFIXES = ("artist", "genre", "tag")
+ALTERNATIVES_LIMIT = 3
+# Tokens that say nothing about taste. "local:true" made every local file (with no real
+# metadata) look like a perfect match for any playlist that also holds local files.
+NON_TASTE_PREFIXES = ("local",)
+# A track needs at least one of these to be compared at all; duration/popularity/decade
+# buckets alone match any other metadata-poor track perfectly (e.g. two local files).
+IDENTITY_PREFIXES = ("artist", "album", "genre", "tag")
 
 
 @dataclass
@@ -51,7 +70,7 @@ def vectorize(tokens: dict[str, float], idf: dict[str, float]) -> dict[str, floa
     weighted = {
         token: weight * idf.get(token, 1.0)
         for token, weight in tokens.items()
-        if weight > 0
+        if weight > 0 and token.partition(":")[0] not in NON_TASTE_PREFIXES
     }
     norm = math.sqrt(sum(value * value for value in weighted.values()))
     if norm == 0:
@@ -120,15 +139,23 @@ def _classify_track(
     current_fit: float,
     other_centroids: list[tuple[str, str, dict[str, float]]],
     include_outlier_detection: bool,
+    other_fits: list[float] | None = None,
+    filed_in: tuple[str, str, float] | None = None,
 ) -> dict[str, Any]:
+    """`other_fits` (aligned with other_centroids) overrides the plain centroid cosine.
+
+    `filed_in` is the best (id, name, fit) among playlists that already hold the track.
+    """
     profile = track["profile"]
+    if other_fits is None:
+        other_fits = [cosine(vector, c[2]) for c in other_centroids]
     best_other_fit = 0.0
     best_target: tuple[str, str, dict[str, float]] | None = None
-    for playlist_id, name, playlist_centroid in other_centroids:
-        fit = cosine(vector, playlist_centroid)
+    for candidate, fit in zip(other_centroids, other_fits):
         if fit > best_other_fit:
             best_other_fit = fit
-            best_target = (playlist_id, name, playlist_centroid)
+            best_target = candidate
+    ranked = sorted(zip(other_fits, other_centroids), key=lambda pair: -pair[0])
 
     suggestion = {
         "trackUri": profile["uri"],
@@ -140,6 +167,11 @@ def _classify_track(
         "confidence": 0,
         "currentFit": round(current_fit, 3),
         "bestOtherFit": round(best_other_fit, 3),
+        "alternatives": [
+            {"playlistId": c[0], "playlistName": c[1], "fit": round(fit, 3)}
+            for fit, c in ranked[:ALTERNATIVES_LIMIT]
+            if fit > 0
+        ],
         "reasons": [],
     }
 
@@ -148,19 +180,6 @@ def _classify_track(
         reasons.append("Local or unavailable track, so metadata is limited.")
 
     if (
-        best_target
-        and best_other_fit >= COPY_MIN_FIT
-        and best_other_fit - current_fit >= COPY_MIN_MARGIN
-    ):
-        suggestion["action"] = "copy_to_playlist"
-        suggestion["targetPlaylistId"] = best_target[0]
-        suggestion["targetPlaylistName"] = best_target[1]
-        suggestion["confidence"] = _confidence(best_other_fit)
-        reasons.append(
-            f"Fit with {best_target[1]} is higher than fit with the current playlist."
-        )
-        reasons.extend(shared_token_reasons(vector, best_target[2]))
-    elif (
         include_outlier_detection
         and best_target
         and current_fit < OUTLIER_MAX_CURRENT_FIT
@@ -174,6 +193,25 @@ def _classify_track(
             f"Current playlist fit is low, but {best_target[1]} fit is high."
         )
         reasons.extend(shared_token_reasons(vector, best_target[2]))
+    elif (
+        best_target
+        and best_other_fit >= COPY_MIN_FIT
+        and best_other_fit - current_fit >= COPY_MIN_MARGIN
+    ):
+        suggestion["action"] = "copy_to_playlist"
+        suggestion["targetPlaylistId"] = best_target[0]
+        suggestion["targetPlaylistName"] = best_target[1]
+        suggestion["confidence"] = _confidence(best_other_fit)
+        reasons.append(
+            f"Fit with {best_target[1]} is higher than fit with the current playlist."
+        )
+        reasons.extend(shared_token_reasons(vector, best_target[2]))
+    elif filed_in and filed_in[2] >= WEAK_OTHER_FIT:
+        # Already sitting in a playlist that suits it: not "unmatched", so it must not
+        # feed the new-playlist suggestions.
+        suggestion["action"] = "keep"
+        suggestion["confidence"] = _confidence(filed_in[2])
+        reasons.append(f"Already in {filed_in[1]}, which fits it.")
     elif current_fit >= best_other_fit or best_other_fit < WEAK_OTHER_FIT:
         suggestion["action"] = "keep"
         suggestion["confidence"] = _confidence(max(current_fit, 1.0 - best_other_fit))
@@ -206,13 +244,19 @@ def _suggest_new_playlists(
                 if _token_label(token)[0] in GROUPING_TOKEN_PREFIXES:
                     tracks_by_token.setdefault(token, []).append((track, vector))
 
-        best_token = max(
-            tracks_by_token, key=lambda token: len(tracks_by_token[token]), default=None
-        )
-        if (
-            best_token is None
-            or len(tracks_by_token[best_token]) < NEW_PLAYLIST_MIN_TRACKS
-        ):
+        # Most specific group first: a big artist group beats a vague genre like "rap",
+        # which would otherwise swallow several artists into one muddled playlist.
+        def largest(prefixes: tuple[str, ...]) -> str | None:
+            qualifying = [
+                token
+                for token, members in tracks_by_token.items()
+                if _token_label(token)[0] in prefixes
+                and len(members) >= NEW_PLAYLIST_MIN_TRACKS
+            ]
+            return max(qualifying, key=lambda t: len(tracks_by_token[t]), default=None)
+
+        best_token = largest(("artist",)) or largest(GROUPING_TOKEN_PREFIXES)
+        if best_token is None:
             break
 
         group = tracks_by_token[best_token]
@@ -250,47 +294,112 @@ def _suggest_new_playlists(
     return new_playlists
 
 
+def _has_identity(tokens: dict[str, float]) -> bool:
+    return any(token.partition(":")[0] in IDENTITY_PREFIXES for token in tokens)
+
+
 def classify_playlist(
     source: PlaylistTracks,
     others: list[PlaylistTracks],
     include_outlier_detection: bool = True,
 ) -> dict[str, Any]:
-    all_token_maps = [
-        track["tokens"] for playlist in [source, *others] for track in playlist.tracks
+    playlists = [source, *others]
+    row_of: dict[str, int] = {}
+    unique: list[dict[str, Any]] = []
+    homes: list[list[int]] = []
+    for column, playlist in enumerate(playlists):
+        for track in playlist.tracks:
+            uri = track["profile"]["uri"]
+            if uri not in row_of:
+                row_of[uri] = len(unique)
+                unique.append(track)
+                homes.append([])
+            homes[row_of[uri]].append(column)
+    labels = np.zeros((len(unique), len(playlists)), dtype=int)
+    for row, columns in enumerate(homes):
+        labels[row, columns] = 1
+
+    # Document frequency is per unique track, not per playlist occurrence.
+    idf = build_idf([track["tokens"] for track in unique])
+    token_maps = [
+        {
+            token: weight
+            for token, weight in track["tokens"].items()
+            if token.partition(":")[0] not in NON_TASTE_PREFIXES
+        }
+        if _has_identity(track["tokens"])
+        else {}
+        for track in unique
     ]
-    idf = build_idf(all_token_maps)
+    audio_maps = [track["profile"].get("audio") or {} for track in unique]
+    probabilities = membership_probabilities(token_maps, audio_maps, labels)
+    no_topic = (
+        playlist_coherence(probabilities, labels, NO_TOPIC_MIN_TRACKS) < NO_TOPIC_MAX_COHERENCE
+    ) & (labels.sum(axis=0) >= NO_TOPIC_MIN_TRACKS)
+    probabilities[:, no_topic] = 0.0
+    totals = probabilities.sum(axis=1, keepdims=True)
+    probabilities = probabilities / np.where(totals > 0, totals, 1.0)
 
-    source_vectors = [vectorize(track["tokens"], idf) for track in source.tracks]
-    source_centroid = centroid(source_vectors)
-
-    other_centroids: list[tuple[str, str, dict[str, float]]] = []
-    for playlist in others:
-        playlist_centroid = centroid(
-            [vectorize(track["tokens"], idf) for track in playlist.tracks]
-        )
-        if playlist_centroid:
-            other_centroids.append(
-                (playlist.playlist_id, playlist.name, playlist_centroid)
-            )
+    # Centroids only explain a suggestion (shared artists/genres); the model scores it.
+    centroids = [
+        centroid([vectorize(track["tokens"], idf) for track in playlist.tracks])
+        for playlist in others
+    ]
 
     suggestions: list[dict[str, Any]] = []
     suggestions_by_uri: dict[str, dict[str, Any]] = {}
     unmatched: list[tuple[dict[str, Any], dict[str, float]]] = []
-    for track, vector in zip(source.tracks, source_vectors):
-        current_fit = cosine(vector, source_centroid)
+    for track in source.tracks:
+        row = row_of[track["profile"]["uri"]]
+        vector = vectorize(track["tokens"], idf)
+        has_identity = bool(token_maps[row])
+        current_fit = float(probabilities[row, 0]) if has_identity else 0.0
+        candidates: list[tuple[str, str, dict[str, float]]] = []
+        fits: list[float] = []
+        filed_in: tuple[str, str, float] | None = None
+        for column, playlist in enumerate(others, start=1):
+            if no_topic[column] or not centroids[column - 1]:
+                continue
+            fit = float(probabilities[row, column])
+            if column in homes[row]:
+                # Already there: never suggest copying it, but remember how well it fits.
+                if filed_in is None or fit > filed_in[2]:
+                    filed_in = (playlist.playlist_id, playlist.name, fit)
+                continue
+            candidates.append((playlist.playlist_id, playlist.name, centroids[column - 1]))
+            fits.append(fit)
+        if not has_identity:
+            fits, filed_in = [0.0] * len(candidates), None
         suggestion = _classify_track(
-            track, vector, current_fit, other_centroids, include_outlier_detection
+            track,
+            vector,
+            current_fit,
+            candidates,
+            include_outlier_detection and not no_topic[0],
+            other_fits=fits,
+            filed_in=filed_in,
         )
+        if not has_identity:
+            suggestion["action"] = "no_strong_fit"
+            suggestion["confidence"] = 0
+            suggestion["reasons"] = [
+                *[r for r in suggestion["reasons"] if r.startswith("Local")],
+                "Not enough metadata (no artist, album, genre or tag) to compare.",
+            ]
         suggestions.append(suggestion)
         suggestions_by_uri[suggestion["trackUri"]] = suggestion
         if suggestion["action"] == "no_strong_fit":
             unmatched.append((track, vector))
 
-    new_playlist_suggestions = _suggest_new_playlists(unmatched, suggestions_by_uri)
-
     return {
         "sourcePlaylistId": source.playlist_id,
         "sourcePlaylistName": source.name,
         "suggestions": suggestions,
-        "newPlaylistSuggestions": new_playlist_suggestions,
+        "newPlaylistSuggestions": _suggest_new_playlists(unmatched, suggestions_by_uri),
+        "ignoredPlaylistNames": [
+            playlist.name
+            for column, playlist in enumerate(playlists)
+            if no_topic[column] and column > 0
+        ],
+        "sourceHasTopic": not bool(no_topic[0]),
     }

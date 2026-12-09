@@ -1,12 +1,13 @@
 from collections import Counter
 from typing import Any
 
+from app.services.audio_features import get_audio_features
 from app.services.lastfm_client import (
     LastFmStats,
-    get_track_tags_cached,
+    get_tracks_tags_cached,
     is_lastfm_enabled,
 )
-from app.services.metadata_cache import get_cached_json, set_cached_json
+from app.services.metadata_cache import get_cached_many, set_cached_many
 from app.services.spotify_client import (
     SpotifyClientError,
     get_artists_for_session,
@@ -75,6 +76,11 @@ def _duration_bucket(duration_ms: Any) -> str | None:
     return "long"
 
 
+def _spotify_track_id(uri: str) -> str:
+    parts = uri.split(":")
+    return parts[2] if len(parts) == 3 and parts[1] == "track" else ""
+
+
 def normalize_track(playlist_item: dict[str, Any]) -> dict[str, Any] | None:
     """Turn a Spotify playlist item into a flat metadata profile, or None if unusable."""
     if not isinstance(playlist_item, dict):
@@ -119,8 +125,13 @@ def normalize_track(playlist_item: dict[str, Any]) -> dict[str, Any] | None:
         "duration_bucket": _duration_bucket(track.get("duration_ms")),
         "explicit": bool(track.get("explicit")),
         "is_local": is_local,
+        "track_id": "" if is_local else _spotify_track_id(uri),
+        "isrc": _clean_text((track.get("external_ids") or {}).get("isrc"))
+        if isinstance(track.get("external_ids"), dict)
+        else "",
         "genres": [],
         "tags": [],
+        "audio": {},
     }
 
 
@@ -202,17 +213,14 @@ def fetch_genres_by_artist_id(
     session_id: str, artist_ids: list[str]
 ) -> dict[str, list[str]]:
     """Resolve Spotify artist genres, serving from the local cache when possible."""
-    genres_by_id: dict[str, list[str]] = {}
-    missing_ids: list[str] = []
-
-    for artist_id in dict.fromkeys(artist_ids):
-        cached = get_cached_json(ARTIST_GENRES_CACHE_NAMESPACE, artist_id)
-        if isinstance(cached, list):
-            genres_by_id[artist_id] = [
-                genre for genre in cached if isinstance(genre, str)
-            ]
-        else:
-            missing_ids.append(artist_id)
+    unique_ids = list(dict.fromkeys(artist_ids))
+    cached = get_cached_many(ARTIST_GENRES_CACHE_NAMESPACE, unique_ids)
+    genres_by_id: dict[str, list[str]] = {
+        artist_id: [genre for genre in value if isinstance(genre, str)]
+        for artist_id, value in cached.items()
+        if isinstance(value, list)
+    }
+    missing_ids = [i for i in unique_ids if i not in genres_by_id]
 
     if not missing_ids:
         return genres_by_id
@@ -224,20 +232,19 @@ def fetch_genres_by_artist_id(
             raise
         artists = []
 
+    fetched: dict[str, list[str]] = {}
     for artist in artists:
         artist_id = _clean_text(artist.get("id"))
         if not artist_id:
             continue
         raw_genres = artist.get("genres")
-        genres = [
+        fetched[artist_id] = [
             genre.strip().casefold()
             for genre in (raw_genres if isinstance(raw_genres, list) else [])
             if isinstance(genre, str) and genre.strip()
         ]
-        genres_by_id[artist_id] = genres
-        set_cached_json(
-            ARTIST_GENRES_CACHE_NAMESPACE, artist_id, genres, ARTIST_GENRES_TTL_SECONDS
-        )
+    set_cached_many(ARTIST_GENRES_CACHE_NAMESPACE, fetched, ARTIST_GENRES_TTL_SECONDS)
+    genres_by_id.update(fetched)
 
     return genres_by_id
 
@@ -248,29 +255,44 @@ def enrich_profiles(
     stats: LastFmStats,
     include_lastfm: bool = True,
     genres_by_artist_id: dict[str, list[str]] | None = None,
+    include_audio: bool = False,
 ) -> None:
-    """Fill in genres (Spotify) and tags (Last.fm) on each track profile in place."""
+    """Fill in genres (Spotify), tags (Last.fm) and audio features on each profile in place.
+
+    Audio is budgeted in list order, so callers put the track they care about first."""
     if genres_by_artist_id is None:
         all_artist_ids = [
             artist_id for profile in profiles for artist_id in profile["artist_ids"]
         ]
         genres_by_artist_id = fetch_genres_by_artist_id(session_id, all_artist_ids)
 
-    for profile in profiles:
+    if include_audio:
+        audio_by_id = get_audio_features(
+            [(profile["track_id"], profile["isrc"]) for profile in profiles if profile["track_id"]]
+        )
+        for profile in profiles:
+            profile["audio"] = audio_by_id.get(profile["track_id"], {})
+
+    tag_lookups = [
+        (profile["artist_names"][0], profile["name"])
+        if include_lastfm and stats.enabled and profile["artist_names"]
+        else None
+        for profile in profiles
+    ]
+    tags_by_lookup = get_tracks_tags_cached(
+        [lookup for lookup in tag_lookups if lookup], stats, LASTFM_REQUEST_BUDGET
+    )
+
+    tags_iter = iter(tags_by_lookup)
+    for profile, lookup in zip(profiles, tag_lookups):
         genres: list[str] = []
         for artist_id in profile["artist_ids"]:
             for genre in genres_by_artist_id.get(artist_id, []):
                 if genre not in genres:
                     genres.append(genre)
         profile["genres"] = genres
-
-        if include_lastfm and stats.enabled and profile["artist_names"]:
-            profile["tags"] = get_track_tags_cached(
-                artist_name=profile["artist_names"][0],
-                track_name=profile["name"],
-                stats=stats,
-                request_budget=LASTFM_REQUEST_BUDGET,
-            )
+        if lookup:
+            profile["tags"] = next(tags_iter)
 
 
 def _dominant(counter: Counter) -> list[dict[str, Any]]:

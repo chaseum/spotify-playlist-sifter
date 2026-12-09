@@ -34,6 +34,8 @@
           <p id="create-playlist-status" aria-live="polite"></p>
         </form>
         <h2>Your Playlists</h2>
+        <label for="playlists-search">Search playlists</label>
+        <input id="playlists-search" type="search" placeholder="Search your playlists by name" autocomplete="off" />
         <p id="playlists-status" aria-live="polite"></p>
         <ul id="playlists-list" aria-live="polite"></ul>
         <div>
@@ -51,6 +53,7 @@
           <button id="sifter-preview-button" type="button">Preview sift suggestions</button>
         </div>
         <p id="sifter-status" aria-live="polite"></p>
+        <progress id="sifter-progress" class="hidden" max="100" value="0" aria-label="Sift progress"></progress>
         <div id="sifter-analysis"></div>
         <div id="sifter-suggestions"></div>
         <div id="sifter-new-playlists"></div>

@@ -1,4 +1,7 @@
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
@@ -8,11 +11,21 @@ from app.core.config import settings
 from app.services.spotify_oauth import clear_tokens, get_tokens, store_tokens
 
 SPOTIFY_API_BASE_URL = "https://api.spotify.com"
+MAX_RATE_LIMIT_RETRIES = 3
+MAX_RETRY_AFTER_SECONDS = 10
+REFRESH_LOCK = threading.Lock()  # ponytail: one global lock, per-session if refresh contention shows up
 
 
 class SpotifyClientError(Exception):
-    def __init__(self, status_code: int, message: str, auth_error: bool = False) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        auth_error: bool = False,
+        retry_after: float = 0,
+    ) -> None:
         super().__init__(message)
+        self.retry_after = retry_after
         self.status_code = status_code
         self.message = message
         self.auth_error = auth_error
@@ -57,6 +70,22 @@ def _spotify_request_json(
     method: str = "GET",
     json_payload: dict[str, Any] | None = None,
 ) -> Any:
+    """Single request with bounded 429 backoff, so concurrent callers don't drop data."""
+    for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+        try:
+            return _spotify_request_json_once(path, access_token, method, json_payload)
+        except SpotifyClientError as exc:
+            if exc.status_code != 429 or attempt == MAX_RATE_LIMIT_RETRIES:
+                raise
+            time.sleep(min(max(exc.retry_after, 1), MAX_RETRY_AFTER_SECONDS))
+
+
+def _spotify_request_json_once(
+    path: str,
+    access_token: str,
+    method: str = "GET",
+    json_payload: dict[str, Any] | None = None,
+) -> Any:
     headers = {"Authorization": f"Bearer {access_token}"}
     data: bytes | None = None
     if json_payload is not None:
@@ -87,7 +116,13 @@ def _spotify_request_json(
             raise SpotifyClientError(status_code=exc.code, message=message, auth_error=True) from exc
 
         message = _extract_error_message(payload, "Spotify API request failed")
-        raise SpotifyClientError(status_code=exc.code, message=message) from exc
+        try:
+            retry_after = float(exc.headers.get("Retry-After", 0)) if exc.headers else 0
+        except ValueError:
+            retry_after = 0
+        raise SpotifyClientError(
+            status_code=exc.code, message=message, retry_after=retry_after
+        ) from exc
     except URLError as exc:
         raise SpotifyClientError(status_code=502, message="Spotify API unavailable") from exc
 
@@ -193,14 +228,16 @@ def get_artists(access_token: str, artist_ids: list[str]) -> list[dict[str, Any]
     if not safe_ids:
         return []
 
-    artists: list[dict[str, Any]] = []
-    for start in range(0, len(safe_ids), 50):
-        chunk = safe_ids[start : start + 50]
-        query = urlencode({"ids": ",".join(chunk)})
+    def fetch_chunk(start: int) -> list[dict[str, Any]]:
+        query = urlencode({"ids": ",".join(safe_ids[start : start + 50])})
         payload = _spotify_request_json(f"/v1/artists?{query}", access_token)
         if not isinstance(payload, dict) or not isinstance(payload.get("artists"), list):
             raise SpotifyClientError(status_code=502, message="Spotify API returned invalid artists data")
-        artists.extend(item for item in payload["artists"] if isinstance(item, dict))
+        return [item for item in payload["artists"] if isinstance(item, dict)]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        chunks = list(pool.map(fetch_chunk, range(0, len(safe_ids), 50)))
+    artists = [artist for chunk in chunks for artist in chunk]
 
     return artists
 
@@ -383,11 +420,17 @@ def _request_for_session(session_id: str, request_fn: Callable[[str], Any]) -> A
         clear_tokens(session_id)
         raise SpotifyClientError(status_code=401, message="Not authorized", auth_error=True)
 
-    refreshed_tokens = _refresh_access_token(refresh_token)
-    merged_tokens = {**token_data, **refreshed_tokens}
-    if not isinstance(merged_tokens.get("refresh_token"), str) or not merged_tokens.get("refresh_token"):
-        merged_tokens["refresh_token"] = refresh_token
-    store_tokens(session_id=session_id, token_data=merged_tokens)
+    with REFRESH_LOCK:
+        # Another thread may have refreshed while we waited; reuse its token.
+        latest = get_tokens(session_id)
+        if latest and latest.get("access_token") != access_token:
+            merged_tokens = latest
+        else:
+            refreshed_tokens = _refresh_access_token(refresh_token)
+            merged_tokens = {**token_data, **refreshed_tokens}
+            if not isinstance(merged_tokens.get("refresh_token"), str) or not merged_tokens.get("refresh_token"):
+                merged_tokens["refresh_token"] = refresh_token
+            store_tokens(session_id=session_id, token_data=merged_tokens)
 
     refreshed_access_token = merged_tokens.get("access_token")
     if not isinstance(refreshed_access_token, str) or not refreshed_access_token:

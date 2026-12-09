@@ -68,6 +68,59 @@ def get_cached_json(namespace: str, cache_key: str) -> Any | None:
         return None
 
 
+def get_cached_many(namespace: str, cache_keys: list[str]) -> dict[str, Any]:
+    """Fetch many keys over one connection; returns only live, parseable hits."""
+    safe_namespace = namespace.strip()
+    keys = list(dict.fromkeys(k.strip() for k in cache_keys if k.strip()))
+    if not safe_namespace or not keys:
+        return {}
+
+    now = _epoch_seconds()
+    hits: dict[str, Any] = {}
+    with _db_connection() as conn:
+        # SQLite caps bound variables (999 on old builds), so chunk the IN list.
+        for start in range(0, len(keys), 500):
+            chunk = keys[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                "SELECT cache_key, value_json FROM metadata_cache "
+                f"WHERE namespace = ? AND expires_at >= ? AND cache_key IN ({marks})",
+                (safe_namespace, now, *chunk),
+            )
+            for row in rows:
+                try:
+                    hits[row["cache_key"]] = json.loads(row["value_json"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+    return hits
+
+
+def set_cached_many(
+    namespace: str, items: dict[str, Any], ttl_seconds: int
+) -> None:
+    safe_namespace = namespace.strip()
+    expires_at = _epoch_seconds() + max(0, int(ttl_seconds))
+    rows = [
+        (safe_namespace, key.strip(), json.dumps(value, separators=(",", ":")), expires_at)
+        for key, value in items.items()
+        if key.strip()
+    ]
+    if not safe_namespace or not rows:
+        return
+
+    with _db_connection() as conn:
+        conn.executemany(
+            """
+            INSERT INTO metadata_cache (namespace, cache_key, value_json, expires_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(namespace, cache_key) DO UPDATE SET
+                value_json = excluded.value_json,
+                expires_at = excluded.expires_at
+            """,
+            rows,
+        )
+
+
 def set_cached_json(
     namespace: str, cache_key: str, value: Any, ttl_seconds: int
 ) -> None:
