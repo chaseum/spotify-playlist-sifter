@@ -370,15 +370,60 @@ def test_track_with_only_bucket_tokens_is_never_matched() -> None:
     assert suggestion["targetPlaylistId"] is None
 
 
-def test_new_playlists_prefer_artist_groups_over_a_broad_genre() -> None:
+def test_new_playlist_forms_around_a_genre_shared_across_artists() -> None:
     unmatched, by_uri = [], {}
-    for artist, count in (("travis", 3), ("kanye", 3)):
-        for i in range(count):
+    for artist in ("travis", "kanye", "tyler"):
+        for i in range(2):
             uri = f"spotify:track:{artist}{i}"
             track = _track(uri, {f"artist:{artist}": 3.0, "genre:rap": 2.0})
             unmatched.append((track, vectorize(track["tokens"], idf={})))
             by_uri[uri] = {"trackUri": uri, "action": "no_strong_fit", "reasons": []}
 
-    names = {p["suggestedName"] for p in _suggest_new_playlists(unmatched, by_uri)}
+    playlists = _suggest_new_playlists(unmatched, by_uri)
 
-    assert names == {"Travis", "Kanye"}
+    assert [(p["suggestedName"], len(p["trackUris"])) for p in playlists] == [("rap", 6)]
+
+
+def test_excluded_playlist_is_never_a_target_but_others_still_are() -> None:
+    (rock, jazz), _ = _library()
+    source = PlaylistTracks("src", "Mix", [_track("x", dict(ROCK_TOKENS))])
+
+    open_result = classify_playlist(source, [rock, jazz])["suggestions"][0]
+    closed = classify_playlist(source, [rock, jazz], excluded_playlist_ids=frozenset({"rock"}))
+    closed_suggestion = closed["suggestions"][0]
+
+    assert open_result["targetPlaylistId"] == "rock"
+    assert closed_suggestion["targetPlaylistId"] != "rock"
+    assert "rock" not in [a["playlistId"] for a in closed_suggestion["alternatives"]]
+    assert closed["ignoredPlaylistNames"] == []
+
+
+def test_sort_only_source_is_not_trained_and_never_kept() -> None:
+    source = PlaylistTracks(
+        playlist_id="src",
+        name="Friend mix",
+        tracks=[
+            *[_track(f"spotify:track:newjazz{i}", dict(JAZZ_TOKENS)) for i in range(3)],
+            _track("spotify:track:odd", {"artist:nobody": 3.0, "genre:polka": 2.0}),
+        ],
+    )
+    others = [
+        PlaylistTracks(
+            playlist_id=name,
+            name=name,
+            tracks=[_track(f"spotify:track:{name}{i}", dict(tokens)) for i in range(6)],
+        )
+        for name, tokens in (
+            ("jazz", JAZZ_TOKENS),
+            ("rock", ROCK_TOKENS),
+            ("folk", {"artist:bard": 3.0, "genre:folk": 2.0}),
+        )
+    ]
+
+    result = classify_playlist(source, others, sort_only=True)
+
+    by_uri = {s["trackUri"]: s for s in result["suggestions"]}
+    jazz = by_uri["spotify:track:newjazz0"]
+    assert jazz["targetPlaylistId"] == "jazz"
+    assert jazz["currentFit"] == 0.0
+    assert by_uri["spotify:track:odd"]["action"] == "no_strong_fit"

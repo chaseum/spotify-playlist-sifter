@@ -162,7 +162,7 @@ function getTrackArtistsLabel(track) {
 }
 
 function getPlaylistItemLabel(playlistItem) {
-  const media = playlistItem?.track;
+  const media = playlistItem?.item ?? playlistItem?.track;
   const mediaType = typeof media?.type === "string" ? media.type : "";
   const name = typeof media?.name === "string" ? media.name.trim() : "";
   const artistLabel = getTrackArtistsLabel(media);
@@ -534,6 +534,25 @@ function renderPlaylists() {
           void siftPlaylist(playlist);
         });
         itemElement.appendChild(siftButton);
+
+        const skipLabel = document.createElement("label");
+        skipLabel.title = "Never suggest copying tracks into this playlist";
+        const skipBox = document.createElement("input");
+        skipBox.type = "checkbox";
+        skipBox.checked = sifterState.excludedPlaylistIds.has(playlistId);
+        skipBox.addEventListener("change", () => {
+          if (skipBox.checked) {
+            sifterState.excludedPlaylistIds.add(playlistId);
+          } else {
+            sifterState.excludedPlaylistIds.delete(playlistId);
+          }
+          localStorage.setItem(
+            "siftExcludedPlaylists",
+            JSON.stringify([...sifterState.excludedPlaylistIds]),
+          );
+        });
+        skipLabel.append(skipBox, " don't sift into");
+        itemElement.appendChild(skipLabel);
       }
       playlistsListElement.appendChild(itemElement);
     }
@@ -1339,6 +1358,7 @@ const sifterState = {
   sourcePlaylistId: "",
   suggestions: [],
   newPlaylistSuggestions: [],
+  excludedPlaylistIds: new Set(JSON.parse(localStorage.getItem("siftExcludedPlaylists") || "[]")),
 };
 
 async function apiGetPlaylistAnalysis(playlistId) {
@@ -1352,7 +1372,7 @@ async function apiSiftPreview(playlistId, options = {}) {
     body: JSON.stringify({
       includeLastFm: true,
       includeOutlierDetection: true,
-      maxComparisonPlaylists: 25,
+      maxComparisonPlaylists: 50,
       ...options,
     }),
   });
@@ -1369,7 +1389,7 @@ async function apiSiftPreviewStream(playlistId, onProgress, options = {}) {
       body: JSON.stringify({
         includeLastFm: true,
         includeOutlierDetection: true,
-        maxComparisonPlaylists: 25,
+        maxComparisonPlaylists: 50,
         ...options,
       }),
     });
@@ -1508,9 +1528,10 @@ function renderSifterAnalysis(analysis) {
 }
 
 function isSelectableSuggestion(suggestion) {
+  // Unsure tracks can still be routed by hand; only copy_to_playlist starts ticked.
   return (
-    (suggestion.action === "copy_to_playlist" || suggestion.action === "possible_outlier") &&
-    Boolean(suggestion.targetPlaylistId)
+    Array.isArray(suggestion.alternatives) &&
+    suggestion.alternatives.length > 0
   );
 }
 
@@ -1576,7 +1597,13 @@ function renderSifterSuggestions() {
   }
   table.appendChild(headerRow);
 
-  for (const suggestion of suggestions) {
+  const reviewOrder = [...suggestions].sort(
+    (a, b) =>
+      (b.action === "copy_to_playlist") - (a.action === "copy_to_playlist") ||
+      (a.targetPlaylistName || "").localeCompare(b.targetPlaylistName || "") ||
+      b.confidence - a.confidence,
+  );
+  for (const suggestion of reviewOrder) {
     const row = document.createElement("tr");
 
     const checkboxCell = document.createElement("td");
@@ -1601,7 +1628,7 @@ function renderSifterSuggestions() {
 
     const targetCell = document.createElement("td");
     const alternatives = Array.isArray(suggestion.alternatives) ? suggestion.alternatives : [];
-    if (isSelectableSuggestion(suggestion) && alternatives.length > 1) {
+    if (isSelectableSuggestion(suggestion)) {
       // Let the user send the track to a runner-up playlist instead of the top pick.
       const targetSelect = document.createElement("select");
       targetSelect.dataset.trackUri = suggestion.trackUri;
@@ -1612,6 +1639,7 @@ function renderSifterSuggestions() {
         option.value = alternative.playlistId;
         option.textContent = `${alternative.playlistName} (${Math.round(alternative.fit * 100)}%)`;
         option.selected = alternative.playlistId === suggestion.targetPlaylistId;
+        // No target yet: the first (best) option stays selected.
         targetSelect.appendChild(option);
       }
       targetCell.appendChild(targetSelect);
@@ -1655,7 +1683,7 @@ function renderSifterNewPlaylists() {
     const label = document.createElement("label");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
-    checkbox.checked = true;
+    checkbox.checked = false; // creating playlists is opt-in
     checkbox.dataset.newPlaylistIndex = String(index);
     checkbox.dataset.role = "sifter-new-playlist";
     label.appendChild(checkbox);
@@ -1701,6 +1729,7 @@ async function previewSiftSuggestions() {
   setSifterBusy(true);
   setSifterStatus(`Building sift suggestions for ${getSelectedPlaylistName()}... This can take a moment.`);
   setSifterApplyStatus("");
+  hideElement(sifterApplyButton);
   if (sifterProgressElement) {
     sifterProgressElement.value = 0;
     showElement(sifterProgressElement);
@@ -1711,6 +1740,9 @@ async function previewSiftSuggestions() {
         sifterProgressElement.value = event.percent;
       }
       setSifterStatus(`${event.message}... (${event.percent}%)`);
+    }, {
+      excludedPlaylistIds: [...sifterState.excludedPlaylistIds],
+      sortOnly: Boolean(document.getElementById("sifter-sort-only")?.checked),
     });
     sifterState.sourcePlaylistId = playlistItemsState.selectedPlaylistId;
     sifterState.suggestions = Array.isArray(preview.suggestions) ? preview.suggestions : [];
@@ -1753,7 +1785,7 @@ function collectSifterApplyPayload() {
     : [];
   for (const checkbox of copyCheckboxes) {
     const suggestion = suggestionsByUri.get(checkbox.dataset.trackUri);
-    if (suggestion && suggestion.targetPlaylistId) {
+    if (suggestion) {
       const targetSelect = Array.from(
         sifterSuggestionsElement.querySelectorAll('select[data-role="sifter-target"]'),
       ).find((select) => select.dataset.trackUri === suggestion.trackUri);
@@ -1811,6 +1843,7 @@ async function applySifterSuggestions() {
       parts.push(`${errorCount} errors (first: ${firstError && firstError.message ? firstError.message : "unknown"}).`);
     }
     setSifterApplyStatus(parts.join(" "));
+    hideElement(sifterApplyButton); // a second click would add every track again
   } catch (error) {
     setSifterApplyStatus(
       error && typeof error.message === "string" && error.message ? error.message : "Apply failed.",
