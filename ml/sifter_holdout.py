@@ -69,7 +69,7 @@ def simulate(playlists: list[dict[str, Any]], seed: int, by_artist: bool) -> dic
         if s["action"] == "copy_to_playlist":
             copied += 1
             correct += s["targetPlaylistId"] in truth
-    total = len(suggestions) or 1
+    total = len(held) or 1  # an omitted suggestion counts as a miss
     return {
         "top1": top1 / total,
         "top3": top3 / total,
