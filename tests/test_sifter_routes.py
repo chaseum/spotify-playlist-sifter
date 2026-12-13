@@ -425,3 +425,63 @@ def test_list_all_playlists_returns_trimmed_items(monkeypatch) -> None:
 
 def test_list_all_playlists_requires_session_cookie() -> None:
     assert client.get("/api/playlists").status_code == 401
+
+
+def test_sift_preview_only_targets_writable_playlists(monkeypatch) -> None:
+    monkeypatch.delenv("LASTFM_API_KEY", raising=False)
+    monkeypatch.setattr(
+        sifter_route,
+        "get_playlist_for_session",
+        lambda session_id, playlist_id: {"id": playlist_id, "name": "Mix"},
+    )
+    monkeypatch.setattr(
+        sifter_route, "get_current_user_for_session", lambda session_id: {"id": "me"}
+    )
+    monkeypatch.setattr(
+        sifter_route,
+        "fetch_my_playlists",
+        lambda session_id, max_playlists: [
+            {"id": "followed", "name": "Followed", "owner": {"id": "friend"}},
+            {"id": "shared", "name": "Shared", "owner": {"id": "friend"}, "collaborative": True},
+            {"id": "mine", "name": "Mine", "owner": {"id": "me"}},
+        ],
+    )
+    read: list[str] = []
+
+    def fake_fetch_items(session_id, playlist_id):
+        read.append(playlist_id)
+        return [{"item": _rock_item(0)["track"]}]
+
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", fake_fetch_items)
+    monkeypatch.setattr(
+        sifter_route, "fetch_genres_by_artist_id", lambda session_id, artist_ids: {}
+    )
+
+    response = client.post(
+        "/api/playlists/src/sift-preview", cookies=SESSION_COOKIE, json={}
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()["suggestions"]) == 1  # read from the "item" field
+    assert sorted(read) == ["mine", "shared", "src"]
+
+
+def test_sift_preview_explains_unreadable_source(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sifter_route,
+        "get_playlist_for_session",
+        lambda session_id, playlist_id: {"id": playlist_id, "name": "Friend's"},
+    )
+    monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda session_id, max_playlists: [])
+
+    def forbidden(session_id, playlist_id):
+        raise SpotifyClientError(status_code=403, message="Forbidden")
+
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", forbidden)
+
+    response = client.post(
+        "/api/playlists/theirs/sift-preview", cookies=SESSION_COOKIE, json={}
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": sifter_route.UNREADABLE_SOURCE_MESSAGE}

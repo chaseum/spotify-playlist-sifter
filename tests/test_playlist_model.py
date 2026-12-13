@@ -56,3 +56,16 @@ def test_coherence_is_zero_at_chance_and_high_when_separable() -> None:
 
     assert np.allclose(playlist_coherence(chance, labels), 0)
     assert np.allclose(playlist_coherence(perfect, labels), 1)
+
+
+def test_audio_tree_blend_stays_a_distribution_and_sorts_by_sound() -> None:
+    # 80 distinct artists (nothing to learn from tokens), two playlists split by energy.
+    tokens = [{f"artist:{i}": 3.0, f"album:{i}": 1.0} for i in range(80)]
+    audio = [{"energy": 0.9 if i % 2 else 0.1, "tempo": 100.0} for i in range(80)]
+    labels = np.array([[1 - i % 2, i % 2] for i in range(80)])
+    labels[:2] = 0  # unsorted tracks: scored, never trained on
+
+    probabilities = membership_probabilities(tokens, audio, labels)
+
+    assert np.allclose(probabilities.sum(axis=1), 1.0)
+    assert probabilities[0, 0] > 0.7 and probabilities[1, 1] > 0.7

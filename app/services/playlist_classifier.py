@@ -141,6 +141,7 @@ def _classify_track(
     include_outlier_detection: bool,
     other_fits: list[float] | None = None,
     filed_in: tuple[str, str, float] | None = None,
+    sort_only: bool = False,
 ) -> dict[str, Any]:
     """`other_fits` (aligned with other_centroids) overrides the plain centroid cosine.
 
@@ -203,7 +204,9 @@ def _classify_track(
         suggestion["targetPlaylistName"] = best_target[1]
         suggestion["confidence"] = _confidence(best_other_fit)
         reasons.append(
-            f"Fit with {best_target[1]} is higher than fit with the current playlist."
+            f"Best match is {best_target[1]}."
+            if sort_only
+            else f"Fit with {best_target[1]} is higher than fit with the current playlist."
         )
         reasons.extend(shared_token_reasons(vector, best_target[2]))
     elif filed_in and filed_in[2] >= WEAK_OTHER_FIT:
@@ -212,7 +215,7 @@ def _classify_track(
         suggestion["action"] = "keep"
         suggestion["confidence"] = _confidence(filed_in[2])
         reasons.append(f"Already in {filed_in[1]}, which fits it.")
-    elif current_fit >= best_other_fit or best_other_fit < WEAK_OTHER_FIT:
+    elif not sort_only and (current_fit >= best_other_fit or best_other_fit < WEAK_OTHER_FIT):
         suggestion["action"] = "keep"
         suggestion["confidence"] = _confidence(max(current_fit, 1.0 - best_other_fit))
         if not other_centroids:
@@ -244,8 +247,8 @@ def _suggest_new_playlists(
                 if _token_label(token)[0] in GROUPING_TOKEN_PREFIXES:
                     tracks_by_token.setdefault(token, []).append((track, vector))
 
-        # Most specific group first: a big artist group beats a vague genre like "rap",
-        # which would otherwise swallow several artists into one muddled playlist.
+        # Biggest shared theme first (an artist wins a tie as the more specific token),
+        # so a genre most of the leftovers share becomes one playlist, not many artist ones.
         def largest(prefixes: tuple[str, ...]) -> str | None:
             qualifying = [
                 token
@@ -253,9 +256,13 @@ def _suggest_new_playlists(
                 if _token_label(token)[0] in prefixes
                 and len(members) >= NEW_PLAYLIST_MIN_TRACKS
             ]
-            return max(qualifying, key=lambda t: len(tracks_by_token[t]), default=None)
+            return max(
+                qualifying,
+                key=lambda t: (len(tracks_by_token[t]), _token_label(t)[0] == "artist"),
+                default=None,
+            )
 
-        best_token = largest(("artist",)) or largest(GROUPING_TOKEN_PREFIXES)
+        best_token = largest(GROUPING_TOKEN_PREFIXES)
         if best_token is None:
             break
 
@@ -302,7 +309,13 @@ def classify_playlist(
     source: PlaylistTracks,
     others: list[PlaylistTracks],
     include_outlier_detection: bool = True,
+    excluded_playlist_ids: frozenset[str] = frozenset(),
+    sort_only: bool = False,
 ) -> dict[str, Any]:
+    """`sort_only`: the source is a mixed bag (a friend's playlist), not a themed home.
+
+    It then teaches the model nothing, and every track either goes somewhere or is unmatched.
+    """
     playlists = [source, *others]
     row_of: dict[str, int] = {}
     unique: list[dict[str, Any]] = []
@@ -318,6 +331,8 @@ def classify_playlist(
     labels = np.zeros((len(unique), len(playlists)), dtype=int)
     for row, columns in enumerate(homes):
         labels[row, columns] = 1
+    if sort_only:
+        labels[:, 0] = 0
 
     # Document frequency is per unique track, not per playlist occurrence.
     idf = build_idf([track["tokens"] for track in unique])
@@ -336,7 +351,12 @@ def classify_playlist(
     no_topic = (
         playlist_coherence(probabilities, labels, NO_TOPIC_MIN_TRACKS) < NO_TOPIC_MAX_COHERENCE
     ) & (labels.sum(axis=0) >= NO_TOPIC_MIN_TRACKS)
-    probabilities[:, no_topic] = 0.0
+    # Excluded playlists still teach the model, but are never suggested as a target.
+    closed = no_topic | np.array(
+        [playlist.playlist_id in excluded_playlist_ids for playlist in playlists]
+    )
+    closed[0] = no_topic[0]
+    probabilities[:, closed] = 0.0
     totals = probabilities.sum(axis=1, keepdims=True)
     probabilities = probabilities / np.where(totals > 0, totals, 1.0)
 
@@ -358,7 +378,7 @@ def classify_playlist(
         fits: list[float] = []
         filed_in: tuple[str, str, float] | None = None
         for column, playlist in enumerate(others, start=1):
-            if no_topic[column] or not centroids[column - 1]:
+            if closed[column] or not centroids[column - 1]:
                 continue
             fit = float(probabilities[row, column])
             if column in homes[row]:
@@ -375,9 +395,10 @@ def classify_playlist(
             vector,
             current_fit,
             candidates,
-            include_outlier_detection and not no_topic[0],
+            include_outlier_detection and not sort_only and not no_topic[0],
             other_fits=fits,
             filed_in=filed_in,
+            sort_only=sort_only,
         )
         if not has_identity:
             suggestion["action"] = "no_strong_fit"
@@ -388,7 +409,9 @@ def classify_playlist(
             ]
         suggestions.append(suggestion)
         suggestions_by_uri[suggestion["trackUri"]] = suggestion
-        if suggestion["action"] == "no_strong_fit":
+        # A track with a plausible existing playlist stays up for review; only the ones
+        # nothing fits are grouped into new playlists.
+        if suggestion["action"] == "no_strong_fit" and suggestion["bestOtherFit"] < WEAK_OTHER_FIT:
             unmatched.append((track, vector))
 
     return {

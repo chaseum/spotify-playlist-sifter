@@ -24,12 +24,17 @@ from app.services.spotify_client import (
     SpotifyClientError,
     add_items_to_playlist_for_session,
     create_my_playlist_for_session,
+    get_current_user_for_session,
     get_playlist_for_session,
 )
 
 SESSION_COOKIE_NAME = "spotify_session_id"
 ADD_ITEMS_CHUNK_SIZE = 100
 FETCH_WORKERS = 4
+UNREADABLE_SOURCE_MESSAGE = (
+    "Spotify only lets apps read playlists you own or collaborate on. "
+    "In Spotify, add these tracks to a new playlist of your own, then sift that one."
+)
 
 router = APIRouter(tags=["sifter"])
 
@@ -38,7 +43,9 @@ class SiftPreviewRequest(BaseModel):
     includeLastFm: bool = True
     includeAudio: bool = True
     includeOutlierDetection: bool = True
-    maxComparisonPlaylists: int = Field(default=25, ge=1, le=50)
+    sortOnly: bool = False
+    maxComparisonPlaylists: int = Field(default=50, ge=1, le=50)
+    excludedPlaylistIds: list[str] = Field(default_factory=list)
 
 
 class SiftCopyItem(BaseModel):
@@ -180,6 +187,18 @@ def export_eval_fixture(request: Request) -> dict:
     }
 
 
+def _writable_playlists(session_id: str, playlists: list[dict]) -> list[dict]:
+    """Drop followed playlists: their tracks cannot be read and nothing can be added."""
+    if not any((p.get("owner") or {}).get("id") for p in playlists):
+        return playlists
+    me = get_current_user_for_session(session_id=session_id).get("id")
+    return [
+        p
+        for p in playlists
+        if (p.get("owner") or {}).get("id") in (None, me) or p.get("collaborative")
+    ]
+
+
 def _build_sift_preview(
     session_id: str,
     playlist_id: str,
@@ -193,8 +212,8 @@ def _build_sift_preview(
             session_id=session_id, playlist_id=playlist_id
         )
         report(3, "Listing your playlists")
-        playlists = fetch_my_playlists(
-            session_id, max_playlists=payload.maxComparisonPlaylists + 1
+        playlists = _writable_playlists(
+            session_id, fetch_my_playlists(session_id, max_playlists=ALL_PLAYLISTS_LIMIT)
         )
 
         comparison_playlists = [
@@ -206,7 +225,12 @@ def _build_sift_preview(
         ][: payload.maxComparisonPlaylists]
 
         report(8, "Reading the selected playlist")
-        source_items = fetch_all_playlist_items(session_id, playlist_id)
+        try:
+            source_items = fetch_all_playlist_items(session_id, playlist_id)
+        except SpotifyClientError as exc:
+            if exc.status_code == 403 and not exc.auth_error:
+                raise HTTPException(status_code=403, detail=UNREADABLE_SOURCE_MESSAGE) from exc
+            raise
         source_profiles = [
             profile
             for profile in (normalize_track(item) for item in source_items)
@@ -292,6 +316,8 @@ def _build_sift_preview(
         source=source,
         others=others,
         include_outlier_detection=payload.includeOutlierDetection,
+        excluded_playlist_ids=frozenset(payload.excludedPlaylistIds),
+        sort_only=payload.sortOnly,
     )
     result["enrichment"] = stats.as_dict()
     if payload.includeLastFm and not stats.enabled:

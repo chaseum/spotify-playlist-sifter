@@ -86,7 +86,10 @@ def normalize_track(playlist_item: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(playlist_item, dict):
         return None
 
-    track = playlist_item.get("track")
+    # Feb 2026: the field is "item"; "track" is the deprecated spelling.
+    track = playlist_item.get("item")
+    if not isinstance(track, dict):
+        track = playlist_item.get("track")
     if not isinstance(track, dict):
         return None
     if _clean_text(track.get("type")) not in ("", "track"):
