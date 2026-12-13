@@ -135,3 +135,39 @@ def test_batch_budget_limits_unique_misses(monkeypatch) -> None:
 
     assert out == [["x"], ["x"], []]
     assert stats.requests_made == 2
+
+
+def test_untagged_track_falls_back_to_artist_tags_within_budget(monkeypatch):
+    from app.services import lastfm_client, playlist_analysis
+
+    calls = []
+
+    def fake_fetch(_key, artist, track):
+        calls.append((artist, track))
+        return [] if track else ["shoegaze"]
+
+    monkeypatch.setattr(lastfm_client, "fetch_track_tags", fake_fetch)
+    monkeypatch.setattr(lastfm_client, "get_cached_many", lambda *_: {})
+    monkeypatch.setattr(lastfm_client, "set_cached_many", lambda *_: None)
+
+    def profiles():
+        return [
+            {"artist_ids": [], "artist_names": ["Band"], "name": n, "track_id": n}
+            for n in ("one", "two")
+        ]
+
+    tracks = profiles()
+    stats = lastfm_client.LastFmStats(enabled=True)
+    playlist_analysis.enrich_profiles("s", tracks, stats, genres_by_artist_id={})
+    assert [p["tags"] for p in tracks] == [["shoegaze"], ["shoegaze"]]
+    assert calls.count(("Band", "")) == 1  # one artist lookup for both tracks
+
+    # budget spent on track lookups: no artist fallback
+    monkeypatch.setattr(playlist_analysis, "LASTFM_REQUEST_BUDGET", 2)
+    calls.clear()
+    tracks = profiles()
+    playlist_analysis.enrich_profiles(
+        "s", tracks, lastfm_client.LastFmStats(enabled=True), genres_by_artist_id={}
+    )
+    assert [p["tags"] for p in tracks] == [[], []]
+    assert ("Band", "") not in calls
