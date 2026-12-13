@@ -286,6 +286,16 @@ def enrich_profiles(
         [lookup for lookup in tag_lookups if lookup], stats, LASTFM_REQUEST_BUDGET
     )
 
+    # Obscure tracks often have no tags of their own; the artist's tags still place them.
+    # Runs after the track lookups, so it only spends what is left of the budget.
+    wanted = [lookup for lookup in tag_lookups if lookup]
+    untagged = [i for i, tags in enumerate(tags_by_lookup) if not tags]
+    artist_tags = get_tracks_tags_cached(
+        [(wanted[i][0], "") for i in untagged], stats, LASTFM_REQUEST_BUDGET
+    )
+    for i, tags in zip(untagged, artist_tags):
+        tags_by_lookup[i] = tags
+
     tags_iter = iter(tags_by_lookup)
     for profile, lookup in zip(profiles, tag_lookups):
         genres: list[str] = []

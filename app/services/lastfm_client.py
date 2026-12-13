@@ -101,16 +101,16 @@ def _extract_tag_names(payload: dict) -> list[str]:
 
 
 def fetch_track_tags(api_key: str, artist_name: str, track_name: str) -> list[str]:
-    payload = _lastfm_request_json(
-        {
-            "method": "track.gettoptags",
-            "api_key": api_key,
-            "artist": artist_name,
-            "track": track_name,
-            "autocorrect": "1",
-        }
-    )
-    return _extract_tag_names(payload)
+    """An empty track_name asks for the artist's tags instead."""
+    params = {
+        "method": "track.gettoptags" if track_name else "artist.gettoptags",
+        "api_key": api_key,
+        "artist": artist_name,
+        "autocorrect": "1",
+    }
+    if track_name:
+        params["track"] = track_name
+    return _extract_tag_names(_lastfm_request_json(params))
 
 
 def get_track_tags_cached(
@@ -166,7 +166,7 @@ def get_tracks_tags_cached(
     if not stats.enabled:
         return results
 
-    keys = [_tag_cache_key(a, t) if a.strip() and t.strip() else None for a, t in lookups]
+    keys = [_tag_cache_key(a, t) if a.strip() else None for a, t in lookups]
     cached = get_cached_many(TAGS_CACHE_NAMESPACE, [k for k in keys if k])
     tags_by_key = {
         k: [t for t in v if isinstance(t, str)] for k, v in cached.items() if isinstance(v, list)
