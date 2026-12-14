@@ -18,3 +18,8 @@ h1 {
 .hidden {
   display: none;
 }
+
+/* Six columns do not fit a phone: scroll the table, not the page. */
+#sifter-suggestions {
+  overflow-x: auto;
+}
