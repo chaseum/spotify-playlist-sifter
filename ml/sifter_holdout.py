@@ -6,7 +6,9 @@ through the real classify_playlist. Report-only: do not tune on these seeds.
   tracks:  random tracks held out (their artists may still be in the library)
   artists: every track of random artists held out (a friend with unfamiliar taste)
 
-    python -m ml.sifter_holdout fixture.json
+    python -m ml.sifter_holdout fixture.json [--recco]
+
+--recco adds ReccoBeats audio features (cached; sends Spotify track ids only).
 """
 
 import json
@@ -16,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from app.services.audio_features import get_recco_features
 from app.services.playlist_classifier import PlaylistTracks, classify_playlist
 
 SEEDS = (101, 202, 303)
@@ -78,6 +81,16 @@ def simulate(playlists: list[dict[str, Any]], seed: int, by_artist: bool) -> dic
     }
 
 
+def add_recco_audio(playlists: list[dict[str, Any]]) -> float:
+    """Fill each track's audio from ReccoBeats in place; returns the share of tracks covered."""
+    tracks = [t for p in playlists for t in p["tracks"]]
+    ids = list(dict.fromkeys(t["uri"].rsplit(":", 1)[-1] for t in tracks))
+    features = get_recco_features(ids, budget=len(ids))
+    for t in tracks:
+        t["audio"] = features.get(t["uri"].rsplit(":", 1)[-1], {})
+    return sum(bool(t["audio"]) for t in tracks) / (len(tracks) or 1)
+
+
 def evaluate(playlists: list[dict[str, Any]], seeds: tuple[int, ...] = SEEDS) -> dict[str, Any]:
     report = {}
     for name, by_artist in (("tracks", False), ("artists", True)):
@@ -88,4 +101,7 @@ def evaluate(playlists: list[dict[str, Any]], seeds: tuple[int, ...] = SEEDS) ->
 
 if __name__ == "__main__":
     with open(sys.argv[1], encoding="utf-8") as handle:
-        print(json.dumps(evaluate(json.load(handle))))
+        data = json.load(handle)
+    if "--recco" in sys.argv[2:]:
+        print(f"audio coverage {add_recco_audio(data):.0%}", file=sys.stderr)
+    print(json.dumps(evaluate(data)))
