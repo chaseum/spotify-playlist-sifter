@@ -1820,6 +1820,11 @@ function collectSifterApplyPayload() {
 
 async function applySifterSuggestions() {
   const payload = collectSifterApplyPayload();
+  // A playlist can be excluded after the preview or while it is loading.
+  if (payload.copies.some(({ targetPlaylistId }) => sifterState.excludedPlaylistIds.has(targetPlaylistId))) {
+    setSifterApplyStatus("A selected destination is now excluded. Change the destination or run Sift again.");
+    return;
+  }
   if (payload.copies.length === 0 && payload.newPlaylists.length === 0) {
     setSifterApplyStatus("Nothing selected to apply.");
     return;
