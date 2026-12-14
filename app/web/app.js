@@ -1002,6 +1002,9 @@ async function loadSelectedPlaylistItems(playlist) {
   const requestSequence = playlistItemsRequestSequence + 1;
   playlistItemsRequestSequence = requestSequence;
 
+  if (playlistItemsState.selectedPlaylistId !== selectedPlaylistId) {
+    resetSifterState();
+  }
   playlistItemsState.selectedPlaylistId = selectedPlaylistId;
   playlistItemsState.selectedPlaylistName = getPlaylistName(playlist);
   playlistItemsState.loading = true;
@@ -1084,7 +1087,6 @@ let filteredPlaylists = null;
 function showFilteredPlaylists(offset) {
   const start = clampPlaylistOffset(offset);
   playlistRequestSequence += 1;
-  resetPlaylistItemsState();
   playlistState.loading = false;
   playlistState.error = "";
   playlistState.limit = PLAYLISTS_PAGE_LIMIT;
@@ -1099,7 +1101,7 @@ async function searchPlaylists() {
   if (!query) {
     filteredPlaylists = null;
     allPlaylistsCache = null;
-    await loadMyPlaylists(0, { clearHighlight: true });
+    await loadMyPlaylists(0, { clearHighlight: true, keepSelection: true });
     return;
   }
 
@@ -1139,14 +1141,16 @@ async function siftPlaylist(playlist) {
   }
 }
 
-async function loadMyPlaylists(offset = 0, { clearHighlight = false } = {}) {
+async function loadMyPlaylists(offset = 0, { clearHighlight = false, keepSelection = false } = {}) {
   const requestedOffset = clampPlaylistOffset(offset);
   const requestSequence = playlistRequestSequence + 1;
   playlistRequestSequence = requestSequence;
   if (clearHighlight) {
     clearPlaylistHighlight();
   }
-  resetPlaylistItemsState();
+  if (!keepSelection) {
+    resetPlaylistItemsState();
+  }
 
   playlistState.loading = true;
   playlistState.error = "";
@@ -1278,7 +1282,7 @@ if (playlistsPrevButton) {
       showFilteredPlaylists(previousOffset);
       return;
     }
-    void loadMyPlaylists(previousOffset, { clearHighlight: true });
+    void loadMyPlaylists(previousOffset, { clearHighlight: true, keepSelection: true });
   });
 }
 if (playlistsNextButton) {
@@ -1288,7 +1292,7 @@ if (playlistsNextButton) {
       showFilteredPlaylists(nextOffset);
       return;
     }
-    void loadMyPlaylists(nextOffset, { clearHighlight: true });
+    void loadMyPlaylists(nextOffset, { clearHighlight: true, keepSelection: true });
   });
 }
 if (playlistsSearchInput) {
@@ -1750,7 +1754,7 @@ async function previewSiftSuggestions() {
       excludedPlaylistIds: [...sifterState.excludedPlaylistIds],
       sortOnly: Boolean(document.getElementById("sifter-sort-only")?.checked),
     });
-    // Search and paging clear the selection; only picking another playlist makes this stale.
+    // Filtering the picker does not change the source of a pending preview.
     const selectedNow = playlistItemsState.selectedPlaylistId;
     if (selectedNow && selectedNow !== sourcePlaylistId) {
       setSifterStatus("Playlist changed during the sift. Press Sift again.");

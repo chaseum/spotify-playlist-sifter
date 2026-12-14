@@ -38,7 +38,7 @@ test("a preview is dropped when another playlist was picked while it loaded", as
   assert.equal(await preview("b"), "");
 });
 
-test("a preview keeps its own source when search or paging clears the selection", async () => {
+test("a preview keeps its source when the selection is unchanged or empty", async () => {
   assert.equal(await preview(""), "a");
   assert.equal(await preview("a"), "a");
 });
@@ -53,4 +53,34 @@ test("row Sift buttons are re-enabled when the sift ends", () => {
     playlistsListElement: { querySelectorAll: () => [row] },
   });
   assert.equal(row.disabled, false);
+});
+
+test("filtering, paging and clearing search preserve a finished sift until the source changes", async () => {
+  const context = {
+    playlistItemsState: { selectedPlaylistId: "a" },
+    playlistState: {}, playlistRequestSequence: 0, playlistItemsRequestSequence: 0,
+    playlistsSearchInput: { value: "jazz" },
+    PLAYLISTS_PAGE_LIMIT: 10, PLAYLIST_ITEMS_PAGE_LIMIT: 10,
+    allPlaylistsCache: [{ id: "b", name: "Jazz" }], filteredPlaylists: null,
+    clampPlaylistOffset: Number, clampPlaylistLimit: Number, toInteger: Number,
+    getPlaylistName: p => p.name, getPlaylistId: p => p.id,
+    renderPlaylists() {}, renderPlaylistItems() {}, renderSearchTracks() {},
+    clearPlaylistHighlight() {}, apiGetMyPlaylists: async () => ({ items: [], total: 0, limit: 10 }),
+    apiGetPlaylistItems: async () => ({ items: [], total: 0, limit: 10 }),
+    finished: true,
+  };
+  const code = ["async function searchPlaylists(", "function showFilteredPlaylists(",
+    "async function loadMyPlaylists(", "async function loadSelectedPlaylistItems(",
+    "function resetPlaylistItemsState("].map(grab).join("\n");
+  vm.runInNewContext(code + "\nfunction resetSifterState() { finished = false; }", context);
+  await context.searchPlaylists();
+  assert.equal(context.playlistState.items[0].id, "b");
+  assert.equal(context.finished, true);
+  context.showFilteredPlaylists(10);
+  context.playlistsSearchInput.value = "";
+  await context.searchPlaylists();
+  assert.equal(context.playlistItemsState.selectedPlaylistId, "a");
+  assert.equal(context.finished, true);
+  await context.loadSelectedPlaylistItems({ id: "b", name: "Jazz" });
+  assert.equal(context.finished, false);
 });
