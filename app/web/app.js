@@ -528,6 +528,7 @@ function renderPlaylists() {
         const siftButton = document.createElement("button");
         siftButton.type = "button";
         siftButton.textContent = "Sift";
+        siftButton.dataset.role = "sifter-row";
         siftButton.title = "Select this playlist and preview where its tracks belong";
         siftButton.disabled = playlistState.loading || sifterState.busy;
         siftButton.addEventListener("click", () => {
@@ -1470,6 +1471,10 @@ function setSifterBusy(isBusy) {
   if (sifterApplyButton) {
     sifterApplyButton.disabled = isBusy;
   }
+  // Rows re-rendered mid-sift (search, paging, selecting) were drawn disabled.
+  for (const button of playlistsListElement?.querySelectorAll('button[data-role="sifter-row"]') || []) {
+    button.disabled = isBusy;
+  }
 }
 
 function resetSifterState() {
@@ -1726,6 +1731,7 @@ async function previewSiftSuggestions() {
     return;
   }
 
+  const sourcePlaylistId = playlistItemsState.selectedPlaylistId;
   setSifterBusy(true);
   setSifterStatus(`Building sift suggestions for ${getSelectedPlaylistName()}... This can take a moment.`);
   setSifterApplyStatus("");
@@ -1735,7 +1741,7 @@ async function previewSiftSuggestions() {
     showElement(sifterProgressElement);
   }
   try {
-    const preview = await apiSiftPreviewStream(playlistItemsState.selectedPlaylistId, (event) => {
+    const preview = await apiSiftPreviewStream(sourcePlaylistId, (event) => {
       if (sifterProgressElement) {
         sifterProgressElement.value = event.percent;
       }
@@ -1744,7 +1750,13 @@ async function previewSiftSuggestions() {
       excludedPlaylistIds: [...sifterState.excludedPlaylistIds],
       sortOnly: Boolean(document.getElementById("sifter-sort-only")?.checked),
     });
-    sifterState.sourcePlaylistId = playlistItemsState.selectedPlaylistId;
+    // Search and paging clear the selection; only picking another playlist makes this stale.
+    const selectedNow = playlistItemsState.selectedPlaylistId;
+    if (selectedNow && selectedNow !== sourcePlaylistId) {
+      setSifterStatus("Playlist changed during the sift. Press Sift again.");
+      return;
+    }
+    sifterState.sourcePlaylistId = sourcePlaylistId;
     sifterState.suggestions = Array.isArray(preview.suggestions) ? preview.suggestions : [];
     sifterState.newPlaylistSuggestions = Array.isArray(preview.newPlaylistSuggestions)
       ? preview.newPlaylistSuggestions
