@@ -23,3 +23,42 @@ test("an exclusion made after preview blocks the entire stale batch before any w
   assert.equal(requests, 0);
   assert.match(status, /excluded/);
 });
+
+const selected = () => ({ copies: [{ targetPlaylistId: "a" }], newPlaylists: [] });
+const run = async (overrides) => {
+  const context = {
+    sifterState: { excludedPlaylistIds: new Set() },
+    collectSifterApplyPayload: selected,
+    setSifterApplyStatus: () => {},
+    setSifterBusy: () => {},
+    hideElement: () => {},
+    toInteger: Number,
+    sifterApplyButton: {},
+    playlistState: { loading: false },
+    ...overrides,
+  };
+  await vm.runInNewContext(apply + "\napplySifterSuggestions()", context);
+  return context;
+};
+
+test("a lost response removes Apply so a retry cannot add tracks twice", async () => {
+  let hidden = 0;
+  let status;
+  await run({
+    apiSiftApply: async () => { throw new Error("Failed to fetch"); },
+    hideElement: () => { hidden++; },
+    setSifterApplyStatus: message => { status = message; },
+  });
+  assert.equal(hidden, 1);
+  assert.match(status, /may already be copied/);
+});
+
+test("a playlist list still loading during a create is requested again", async () => {
+  let searches = 0;
+  await run({
+    apiSiftApply: async () => ({ copied: [], createdPlaylists: [{}], errors: [] }),
+    playlistState: { loading: true },
+    searchPlaylists: () => { searches++; },
+  });
+  assert.equal(searches, 1);
+});

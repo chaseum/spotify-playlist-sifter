@@ -380,18 +380,28 @@ def _clean_uris(uris: list[str]) -> list[str]:
     return list(dict.fromkeys(cleaned))
 
 
-def _add_in_chunks(session_id: str, playlist_id: str, uris: list[str]) -> list[str]:
+def _add_in_chunks(
+    session_id: str, playlist_id: str, uris: list[str]
+) -> tuple[list[str], int, str | None]:
+    """Return (snapshot IDs, tracks added, error) so earlier chunks stay counted."""
     snapshot_ids: list[str] = []
+    added = 0
     for chunk in _chunked(uris, ADD_ITEMS_CHUNK_SIZE):
-        response = add_items_to_playlist_for_session(
-            session_id=session_id,
-            playlist_id=playlist_id,
-            uris=chunk,
-        )
+        try:
+            response = add_items_to_playlist_for_session(
+                session_id=session_id,
+                playlist_id=playlist_id,
+                uris=chunk,
+            )
+        except SpotifyClientError as exc:
+            if exc.auth_error:
+                raise _http_error(exc) from exc
+            return snapshot_ids, added, exc.message
+        added += len(chunk)
         snapshot_id = response.get("snapshot_id")
         if isinstance(snapshot_id, str) and snapshot_id:
             snapshot_ids.append(snapshot_id)
-    return snapshot_ids
+    return snapshot_ids, added, None
 
 
 @router.post("/api/sift/apply")
@@ -424,20 +434,17 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
 
     for target_id, uris in uris_by_target.items():
         clean_uris = _clean_uris(uris)
-        try:
-            snapshot_ids = _add_in_chunks(session_id, target_id, clean_uris)
-        except SpotifyClientError as exc:
-            if exc.auth_error:
-                raise _http_error(exc) from exc
-            errors.append({"targetPlaylistId": target_id, "message": exc.message})
-            continue
-        copied.append(
-            {
-                "targetPlaylistId": target_id,
-                "addedTrackCount": len(clean_uris),
-                "snapshotIds": snapshot_ids,
-            }
-        )
+        snapshot_ids, added, error = _add_in_chunks(session_id, target_id, clean_uris)
+        if error is not None:
+            errors.append({"targetPlaylistId": target_id, "message": error})
+        if added:
+            copied.append(
+                {
+                    "targetPlaylistId": target_id,
+                    "addedTrackCount": added,
+                    "snapshotIds": snapshot_ids,
+                }
+            )
 
     for new_playlist in payload.newPlaylists:
         name = new_playlist.name.strip()
@@ -463,17 +470,20 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
                     {"name": name, "message": "Spotify did not return a playlist ID"}
                 )
                 continue
-            snapshot_ids = _add_in_chunks(session_id, created_id, clean_uris)
         except SpotifyClientError as exc:
             if exc.auth_error:
                 raise _http_error(exc) from exc
             errors.append({"name": name, "message": exc.message})
             continue
+        # The playlist exists from here on, so report it even if adding fails.
+        snapshot_ids, added, error = _add_in_chunks(session_id, created_id, clean_uris)
+        if error is not None:
+            errors.append({"name": name, "message": error})
         created_playlists.append(
             {
                 "playlistId": created_id,
                 "name": name,
-                "addedTrackCount": len(clean_uris),
+                "addedTrackCount": added,
                 "snapshotIds": snapshot_ids,
             }
         )

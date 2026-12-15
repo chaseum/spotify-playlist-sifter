@@ -485,3 +485,36 @@ def test_sift_preview_explains_unreadable_source(monkeypatch) -> None:
 
     assert response.status_code == 403
     assert response.json() == {"detail": sifter_route.UNREADABLE_SOURCE_MESSAGE}
+
+
+def test_sift_apply_counts_chunks_added_before_a_failure(monkeypatch) -> None:
+    def fake_add_items(session_id, playlist_id, uris):
+        if uris[0] != "spotify:track:0":
+            raise SpotifyClientError(status_code=500, message="Spotify failed")
+        return {"snapshot_id": "snap-1"}
+
+    monkeypatch.setattr(
+        sifter_route, "add_items_to_playlist_for_session", fake_add_items
+    )
+    monkeypatch.setattr(
+        sifter_route,
+        "create_my_playlist_for_session",
+        lambda **kwargs: {"id": "new-1"},
+    )
+    uris = [f"spotify:track:{index}" for index in range(150)]
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [{"trackUri": u, "targetPlaylistId": "t"} for u in uris],
+            "newPlaylists": [{"name": "ambient", "trackUris": uris[1:3]}],
+        },
+    )
+
+    payload = response.json()
+    assert payload["copied"][0]["addedTrackCount"] == 100
+    assert payload["createdPlaylists"][0]["playlistId"] == "new-1"
+    assert payload["createdPlaylists"][0]["addedTrackCount"] == 0
+    assert len(payload["errors"]) == 2
