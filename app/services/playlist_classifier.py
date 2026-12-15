@@ -26,6 +26,10 @@ WEAK_OTHER_FIT = 0.3
 NO_TOPIC_MAX_COHERENCE = 0.05
 NO_TOPIC_MIN_TRACKS = 15  # smaller playlists are too short to judge either way
 NEW_PLAYLIST_MIN_TRACKS = 3
+# Tracks by one artist in a friend's mix usually belong together, so each one borrows this
+# much of the group's average. Unseen-artist holdout: top3 .795 -> .827, copies fewer but
+# more often right.
+SAME_ARTIST_POOL = 0.5
 REASON_TOKEN_PREFIXES = {
     "artist": "Shares artists with target playlist",
     "genre": "Shares genres with target playlist",
@@ -305,6 +309,18 @@ def _has_identity(tokens: dict[str, float]) -> bool:
     return any(token.partition(":")[0] in IDENTITY_PREFIXES for token in tokens)
 
 
+def _pool_same_artist(probabilities: np.ndarray, tracks: list[dict[str, Any]], rows: list[int]) -> None:
+    """Blend, in place, the unsorted `rows` that share a primary artist."""
+    by_artist: dict[str, list[int]] = {}
+    for row in rows:
+        artist = next((t for t in tracks[row]["tokens"] if t.startswith("artist:")), None)
+        if artist and probabilities[row].any():
+            by_artist.setdefault(artist, []).append(row)
+    for group in by_artist.values():
+        mean = probabilities[group].mean(axis=0)
+        probabilities[group] = (1 - SAME_ARTIST_POOL) * probabilities[group] + SAME_ARTIST_POOL * mean
+
+
 def classify_playlist(
     source: PlaylistTracks,
     others: list[PlaylistTracks],
@@ -348,6 +364,8 @@ def classify_playlist(
     ]
     audio_maps = [track["profile"].get("audio") or {} for track in unique]
     probabilities = membership_probabilities(token_maps, audio_maps, labels)
+    if sort_only:  # only tracks with no home yet; filed tracks keep their own evidence
+        _pool_same_artist(probabilities, unique, np.flatnonzero(~labels.any(axis=1)).tolist())
     no_topic = (
         playlist_coherence(probabilities, labels, NO_TOPIC_MIN_TRACKS) < NO_TOPIC_MAX_COHERENCE
     ) & (labels.sum(axis=0) >= NO_TOPIC_MIN_TRACKS)

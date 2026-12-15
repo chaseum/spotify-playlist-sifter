@@ -1,11 +1,14 @@
 import math
 
+import numpy as np
+
 from app.services.playlist_classifier import (
     PlaylistTracks,
     _classify_track,
     _suggest_new_playlists,
     build_idf,
     centroid,
+    _pool_same_artist,
     classify_playlist,
     cosine,
     vectorize,
@@ -427,3 +430,12 @@ def test_sort_only_source_is_not_trained_and_never_kept() -> None:
     assert jazz["targetPlaylistId"] == "jazz"
     assert jazz["currentFit"] == 0.0
     assert by_uri["spotify:track:odd"]["action"] == "no_strong_fit"
+
+
+def test_sort_only_pools_unsorted_tracks_by_artist():
+    probabilities = np.array([[0.9, 0.1], [0.3, 0.7], [0.2, 0.8]])
+    tracks = [{"tokens": {"artist:a": 1.0}}, {"tokens": {"artist:a": 1.0}}, {"tokens": {"artist:b": 1.0}}]
+
+    _pool_same_artist(probabilities, tracks, [0, 1, 2])
+
+    assert np.allclose(probabilities, [[0.75, 0.25], [0.45, 0.55], [0.2, 0.8]])
