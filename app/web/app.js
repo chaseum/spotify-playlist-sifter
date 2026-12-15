@@ -547,10 +547,7 @@ function renderPlaylists() {
           } else {
             sifterState.excludedPlaylistIds.delete(playlistId);
           }
-          localStorage.setItem(
-            "siftExcludedPlaylists",
-            JSON.stringify([...sifterState.excludedPlaylistIds]),
-          );
+          saveExclusions(sifterState.excludedPlaylistIds);
         });
         skipLabel.append(skipBox, " don't sift into");
         itemElement.appendChild(skipLabel);
@@ -1375,13 +1372,39 @@ const SIFTER_ACTION_LABELS = {
   possible_outlier: "Possible outlier",
 };
 
+const exclusionWarning = document.getElementById("exclusion-warning");
+
+function loadExclusions() {
+  try {
+    const ids = JSON.parse(localStorage.getItem("siftExcludedPlaylists") ?? "[]");
+    if (Array.isArray(ids) && ids.every(id => typeof id === "string")) {
+      return new Set(ids);
+    }
+  } catch {
+    // Storage can be blocked, or a saved list may no longer be valid.
+  }
+  exclusionWarning.textContent = "Saved exclusions could not be loaded. Check your playlists before running Sift.";
+  exclusionWarning.hidden = false;
+  return new Set();
+}
+
+function saveExclusions(ids) {
+  try {
+    localStorage.setItem("siftExcludedPlaylists", JSON.stringify([...ids]));
+    exclusionWarning.hidden = true;
+  } catch {
+    exclusionWarning.textContent = "Playlist exclusions apply in this tab but could not be saved for your next visit.";
+    exclusionWarning.hidden = false;
+  }
+}
+
 const sifterState = {
   busy: false,
   statusMessage: "",
   sourcePlaylistId: "",
   suggestions: [],
   newPlaylistSuggestions: [],
-  excludedPlaylistIds: new Set(JSON.parse(localStorage.getItem("siftExcludedPlaylists") || "[]")),
+  excludedPlaylistIds: loadExclusions(),
 };
 
 async function apiGetPlaylistAnalysis(playlistId) {

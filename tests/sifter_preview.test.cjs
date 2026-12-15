@@ -134,3 +134,27 @@ test("creating a playlist clears the old filter and cache before reloading page 
   assert.deepEqual(context.reloaded, [0, "", null, null]);
   assert.equal(context.playlistState.highlightedPlaylistId, "new");
 });
+
+test("blocked or malformed storage warns without disabling in-session exclusions", () => {
+  const context = { exclusionWarning: { hidden: true } };
+  vm.runInNewContext(grab("function loadExclusions(") + "\n" + grab("function saveExclusions("), context);
+  for (const saved of ["{", '"abc"', '[null]', '{}']) {
+    context.localStorage = { getItem: () => saved };
+    assert.equal(context.loadExclusions().size, 0);
+    assert.equal(context.exclusionWarning.hidden, false);
+  }
+  context.localStorage = {
+    getItem() { throw new Error("blocked"); },
+    setItem() { throw new Error("blocked"); },
+  };
+  const ids = context.loadExclusions();
+  ids.add("jazz");
+  context.saveExclusions(ids);
+  assert.match(context.exclusionWarning.textContent, /this tab/);
+  assert.ok(ids.has("jazz"));
+  const storage = new Map();
+  context.localStorage = { getItem: key => storage.get(key), setItem: (k,v) => storage.set(k,v) };
+  context.saveExclusions(ids);
+  assert.equal(context.exclusionWarning.hidden, true);
+  assert.deepEqual([...context.loadExclusions()], ["jazz"]);
+});
