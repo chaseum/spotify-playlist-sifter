@@ -114,3 +114,23 @@ for (const outcome of ["failure", "success"]) {
     assert.equal(context.playlistState.items[0].name, "Jazz");
   });
 }
+
+test("creating a playlist clears the old filter and cache before reloading page one", async () => {
+  const context = {
+    playlistRequestSequence: 3, playlistState: {}, filteredPlaylists: [{}],
+    allPlaylistsCache: [{}], playlistsSearchInput: { value: "old" },
+    createPlaylistNameInput: { value: "New" }, createPlaylistDescriptionInput: null,
+    createPlaylistPublicInput: null, createPlaylistFormElement: null,
+    setCreatePlaylistSubmitting() {}, setCreatePlaylistStatus() {},
+    apiCreateMyPlaylist: async () => ({ id: "new", name: "New" }),
+    getPlaylistId: p => p.id, getPlaylistName: p => p.name,
+    loadMyPlaylists: async offset => {
+      context.reloaded = [offset, context.playlistsSearchInput.value,
+        context.filteredPlaylists, context.allPlaylistsCache];
+    },
+  };
+  await vm.runInNewContext(grab("function clearPlaylistFilter(") + "\n" +
+    grab("async function createPlaylist(") + "\ncreatePlaylist({ preventDefault() {} })", context);
+  assert.deepEqual(context.reloaded, [0, "", null, null]);
+  assert.equal(context.playlistState.highlightedPlaylistId, "new");
+});

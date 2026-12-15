@@ -593,13 +593,17 @@ function renderPlaylists() {
   }
 }
 
-function resetPlaylistState() {
+function clearPlaylistFilter() {
   playlistRequestSequence += 1;
   filteredPlaylists = null;
   allPlaylistsCache = null;
   if (playlistsSearchInput) {
     playlistsSearchInput.value = "";
   }
+}
+
+function resetPlaylistState() {
+  clearPlaylistFilter();
   playlistState.limit = PLAYLISTS_PAGE_LIMIT;
   playlistState.offset = 0;
   playlistState.total = 0;
@@ -1261,6 +1265,7 @@ async function createPlaylist(event) {
       description: descriptionValue,
       public: isPublic,
     });
+    clearPlaylistFilter();
     playlistState.highlightedPlaylistId = getPlaylistId(createdPlaylist);
     await loadMyPlaylists(0);
     if (createPlaylistFormElement) {
@@ -1870,6 +1875,7 @@ async function applySifterSuggestions() {
     const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
     const parts = [`Copied ${copiedCount} tracks.`];
     if (createdCount > 0) {
+      allPlaylistsCache = null;
       parts.push(`Created ${createdCount} new playlists.`);
     }
     if (errorCount > 0) {
