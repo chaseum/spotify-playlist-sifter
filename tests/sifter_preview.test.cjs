@@ -84,3 +84,33 @@ test("filtering, paging and clearing search preserve a finished sift until the s
   await context.loadSelectedPlaylistItems({ id: "b", name: "Jazz" });
   assert.equal(context.finished, false);
 });
+
+for (const outcome of ["failure", "success"]) {
+  test(`late search ${outcome} cannot replace newer results or cache`, async () => {
+    let resolveOld, rejectOld;
+    const older = new Promise((resolve, reject) => {
+      resolveOld = resolve;
+      rejectOld = reject;
+    });
+    const current = [{ name: "Jazz" }];
+    const context = {
+      playlistRequestSequence: 0, playlistState: {}, PLAYLISTS_PAGE_LIMIT: 10,
+      allPlaylistsCache: null, filteredPlaylists: null,
+      playlistsSearchInput: { value: "rock" }, renderPlaylists() {},
+      getPlaylistName: p => p.name, clampPlaylistOffset: Number,
+      apiFetch: () => older,
+    };
+    vm.runInNewContext(grab("async function searchPlaylists(") + "\n" +
+      grab("function showFilteredPlaylists("), context);
+    const pending = context.searchPlaylists();
+    context.playlistsSearchInput.value = "jazz";
+    context.apiFetch = async () => ({ items: current });
+    await context.searchPlaylists();
+    if (outcome === "failure") rejectOld(new Error("offline"));
+    else resolveOld({ items: [{ name: "Rock" }] });
+    await pending;
+    assert.equal(context.playlistState.error, "");
+    assert.equal(context.allPlaylistsCache, current);
+    assert.equal(context.playlistState.items[0].name, "Jazz");
+  });
+}
