@@ -1899,6 +1899,10 @@ async function applySifterSuggestions() {
     const parts = [`Copied ${copiedCount} tracks.`];
     if (createdCount > 0) {
       allPlaylistsCache = null;
+      // A list requested before the create lacks the new playlist; load it again.
+      if (playlistState.loading) {
+        void searchPlaylists();
+      }
       parts.push(`Created ${createdCount} new playlists.`);
     }
     if (errorCount > 0) {
@@ -1908,9 +1912,9 @@ async function applySifterSuggestions() {
     setSifterApplyStatus(parts.join(" "));
     hideElement(sifterApplyButton); // a second click would add every track again
   } catch (error) {
-    setSifterApplyStatus(
-      error && typeof error.message === "string" && error.message ? error.message : "Apply failed.",
-    );
+    const reason = error && typeof error.message === "string" && error.message ? error.message : "Apply failed.";
+    setSifterApplyStatus(`${reason} Some tracks may already be copied. Check your playlists before running Sift again.`);
+    hideElement(sifterApplyButton); // a retry could add the same tracks twice
   } finally {
     setSifterBusy(false);
   }
