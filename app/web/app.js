@@ -594,6 +594,12 @@ function renderPlaylists() {
 }
 
 function resetPlaylistState() {
+  playlistRequestSequence += 1;
+  filteredPlaylists = null;
+  allPlaylistsCache = null;
+  if (playlistsSearchInput) {
+    playlistsSearchInput.value = "";
+  }
   playlistState.limit = PLAYLISTS_PAGE_LIMIT;
   playlistState.offset = 0;
   playlistState.total = 0;
@@ -1106,13 +1112,20 @@ async function searchPlaylists() {
   }
 
   if (allPlaylistsCache === null) {
+    const requestSequence = ++playlistRequestSequence;
     playlistState.loading = true;
     playlistState.error = "";
     renderPlaylists();
     try {
       const payload = await apiFetch("/api/playlists", { method: "GET" });
+      if (requestSequence !== playlistRequestSequence) {
+        return;
+      }
       allPlaylistsCache = payload && Array.isArray(payload.items) ? payload.items : [];
     } catch (error) {
+      if (requestSequence !== playlistRequestSequence) {
+        return;
+      }
       playlistState.loading = false;
       playlistState.error = error && error.message ? error.message : "Failed to load playlists.";
       renderPlaylists();
