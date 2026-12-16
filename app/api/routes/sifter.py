@@ -227,12 +227,13 @@ def _build_sift_preview(
             and playlist["id"]
             and playlist["id"] != playlist_id
         ]
-        # The cap counts only playlists that can be suggested; excluded ones still teach the model.
+        # Playlists that can be suggested take the slots first; excluded ones only teach the model,
+        # so they fill what is left and never raise the cost above the cap.
         excluded_ids = set(payload.excludedPlaylistIds)
         open_playlists = [p for p in candidates if p["id"] not in excluded_ids]
         skipped = open_playlists[payload.maxComparisonPlaylists :]
-        skipped_ids = {p["id"] for p in skipped}
-        comparison_playlists = [p for p in candidates if p["id"] not in skipped_ids]
+        excluded = [p for p in candidates if p["id"] in excluded_ids]
+        comparison_playlists = (open_playlists + excluded)[: payload.maxComparisonPlaylists]
 
         report(8, "Reading the selected playlist")
         try:
@@ -330,8 +331,16 @@ def _build_sift_preview(
     )
     result["enrichment"] = stats.as_dict()
     result["comparison"] = {
-        "playlistsCompared": len(comparison_playlists),
+        "playlistsCompared": sum(
+            p["id"] in comparison_profiles and p["id"] not in excluded_ids
+            for p in comparison_playlists
+        ),
         "playlistsSkipped": [str(p.get("name") or "Untitled playlist") for p in skipped],
+        "playlistsUnread": [
+            str(p.get("name") or "Untitled playlist")
+            for p in comparison_playlists
+            if p["id"] not in comparison_profiles and p["id"] not in excluded_ids
+        ],
         "listTruncated": len(listed) >= ALL_PLAYLISTS_LIMIT,
     }
     if payload.includeLastFm and not stats.enabled:

@@ -40,10 +40,11 @@ async function preview(selectedAfter, reset = false) {
 
 test("the Sift status names playlists left out by the limit", () => {
   const note = vm.runInNewContext(grab("function siftCoverageNote(") + "\nsiftCoverageNote(c)", {
-    c: { playlistsCompared: 50, playlistsSkipped: ["A", "B", "C", "D", "E", "F", "G"], listTruncated: true },
+    c: { playlistsCompared: 50, playlistsSkipped: ["A", "B", "C", "D", "E", "F", "G"], playlistsUnread: ["Z"], listTruncated: true },
   });
   assert.match(note, /Compared with 50 playlists/);
   assert.match(note, /A, B, C, D, E and 2 more/);
+  assert.match(note, /not compared: Z\./);
   assert.match(note, /cut off/);
   assert.equal(vm.runInNewContext(grab("function siftCoverageNote(") + "\nsiftCoverageNote({ playlistsCompared: 3, playlistsSkipped: [] })", {}), "");
 });
