@@ -79,3 +79,4 @@ experiments in `ml/` and need the heavier optional deps (`torch`, `h5py`, `faiss
   and the local metadata cache.
 - `app/web/` — thin HTML/JS testing shell (no build system).
 - `ml/` — offline MSD/Last.fm experiments, separate from the app path.
+  `python -m ml.sifter_clean fixture.json` is a read-only playlist-cleaning prototype (docs/EVAL_CLEANING.md).
