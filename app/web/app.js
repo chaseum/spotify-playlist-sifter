@@ -1514,7 +1514,7 @@ function siftCoverageNote(comparison) {
   if (skipped.length > 0) {
     notes.push(
       `Compared with ${comparison.playlistsCompared} playlists. Left out (limit reached): ${list(skipped)}. ` +
-        "Skip playlists you do not need, then Sift again.",
+        "Tick \"don't sift into\" on playlists you do not need, then Sift again.",
     );
   }
   if (comparison && comparison.listTruncated) {
