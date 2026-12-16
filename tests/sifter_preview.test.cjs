@@ -34,9 +34,19 @@ async function preview(selectedAfter, reset = false) {
       return { suggestions: [{}] };
     },
   };
-  await vm.runInNewContext(grab("function resetSifterState(") + "\n" + grab("async function previewSiftSuggestions()") + "\npreviewSiftSuggestions()", context);
+  await vm.runInNewContext(grab("function resetSifterState(") + "\n" + grab("function siftCoverageNote(") + "\n" + grab("async function previewSiftSuggestions()") + "\npreviewSiftSuggestions()", context);
   return context.sifterState.sourcePlaylistId;
 }
+
+test("the Sift status names playlists left out by the limit", () => {
+  const note = vm.runInNewContext(grab("function siftCoverageNote(") + "\nsiftCoverageNote(c)", {
+    c: { playlistsCompared: 50, playlistsSkipped: ["A", "B", "C", "D", "E", "F", "G"], listTruncated: true },
+  });
+  assert.match(note, /Compared with 50 playlists/);
+  assert.match(note, /A, B, C, D, E and 2 more/);
+  assert.match(note, /cut off/);
+  assert.equal(vm.runInNewContext(grab("function siftCoverageNote(") + "\nsiftCoverageNote({ playlistsCompared: 3, playlistsSkipped: [] })", {}), "");
+});
 
 test("a preview is dropped when another playlist was picked while it loaded", async () => {
   assert.equal(await preview("b"), "");

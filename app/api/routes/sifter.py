@@ -115,7 +115,9 @@ def _load_playlist_tracks(
     )
 
 
-ALL_PLAYLISTS_LIMIT = 200
+# Spotify pages playlists 10 at a time, so listing is one request per 10. Sifting is the costly
+# part (each compared playlist is up to 10 item requests), so it keeps MAX_COMPARISON_PLAYLISTS.
+ALL_PLAYLISTS_LIMIT = 1000
 EVAL_FIXTURE_PATH = Path("data/eval_fixture.json")  # gitignored: personal listening data
 
 
@@ -128,7 +130,10 @@ def list_all_playlists(request: Request) -> dict:
     except SpotifyClientError as exc:
         raise _http_error(exc) from exc
     keep = ("id", "name", "owner", "items", "tracks")
-    return {"items": [{k: p[k] for k in keep if k in p} for p in playlists]}
+    return {
+        "items": [{k: p[k] for k in keep if k in p} for p in playlists],
+        "truncated": len(playlists) >= ALL_PLAYLISTS_LIMIT,
+    }
 
 
 @router.post("/api/sift/export-eval-fixture")
@@ -212,17 +217,22 @@ def _build_sift_preview(
             session_id=session_id, playlist_id=playlist_id
         )
         report(3, "Listing your playlists")
-        playlists = _writable_playlists(
-            session_id, fetch_my_playlists(session_id, max_playlists=ALL_PLAYLISTS_LIMIT)
-        )
+        listed = fetch_my_playlists(session_id, max_playlists=ALL_PLAYLISTS_LIMIT)
+        playlists = _writable_playlists(session_id, listed)
 
-        comparison_playlists = [
+        candidates = [
             playlist
             for playlist in playlists
             if isinstance(playlist.get("id"), str)
             and playlist["id"]
             and playlist["id"] != playlist_id
-        ][: payload.maxComparisonPlaylists]
+        ]
+        # The cap counts only playlists that can be suggested; excluded ones still teach the model.
+        excluded_ids = set(payload.excludedPlaylistIds)
+        open_playlists = [p for p in candidates if p["id"] not in excluded_ids]
+        skipped = open_playlists[payload.maxComparisonPlaylists :]
+        skipped_ids = {p["id"] for p in skipped}
+        comparison_playlists = [p for p in candidates if p["id"] not in skipped_ids]
 
         report(8, "Reading the selected playlist")
         try:
@@ -319,6 +329,11 @@ def _build_sift_preview(
         sort_only=payload.sortOnly,
     )
     result["enrichment"] = stats.as_dict()
+    result["comparison"] = {
+        "playlistsCompared": len(comparison_playlists),
+        "playlistsSkipped": [str(p.get("name") or "Untitled playlist") for p in skipped],
+        "listTruncated": len(listed) >= ALL_PLAYLISTS_LIMIT,
+    }
     if payload.includeLastFm and not stats.enabled:
         for suggestion in result["suggestions"]:
             suggestion["reasons"].append(

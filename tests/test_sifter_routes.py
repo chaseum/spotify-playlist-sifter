@@ -420,7 +420,8 @@ def test_list_all_playlists_returns_trimmed_items(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.json() == {
-        "items": [{"id": "a", "name": "Heapsort", "owner": {"display_name": "me"}}]
+        "items": [{"id": "a", "name": "Heapsort", "owner": {"display_name": "me"}}],
+        "truncated": False,
     }
 
 
@@ -539,3 +540,63 @@ def test_sift_preview_progress_never_goes_backwards(monkeypatch) -> None:
         "s", "source", sifter_route.SiftPreviewRequest(includeLastFm=False, includeAudio=False), report
     )
     assert percents == sorted(percents)
+
+
+def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str]) -> tuple[dict, list[str]]:
+    monkeypatch.delenv("LASTFM_API_KEY", raising=False)
+    monkeypatch.setattr(
+        sifter_route,
+        "get_playlist_for_session",
+        lambda session_id, playlist_id: {"id": playlist_id, "name": "Mix"},
+    )
+    listed = [{"id": "src", "name": "Mix"}] + [
+        {"id": f"p{i}", "name": f"List {i}"} for i in range(count)
+    ]
+    monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda session_id, max_playlists: listed)
+    loaded: list[str] = []
+
+    def fake_fetch_items(session_id, playlist_id):
+        loaded.append(playlist_id)
+        return [_rock_item(0)]
+
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", fake_fetch_items)
+    monkeypatch.setattr(sifter_route, "fetch_genres_by_artist_id", lambda session_id, artist_ids: {})
+    response = client.post(
+        "/api/playlists/src/sift-preview",
+        cookies=SESSION_COOKIE,
+        json={"excludedPlaylistIds": excluded},
+    )
+    assert response.status_code == 200
+    return response.json(), loaded
+
+
+def test_sift_preview_reports_playlists_left_out_by_the_cap(monkeypatch) -> None:
+    payload, loaded = _preview_with_many_playlists(monkeypatch, 53, [])
+
+    assert len(loaded) == 51  # source plus 50 comparisons
+    assert payload["comparison"]["playlistsCompared"] == 50
+    assert payload["comparison"]["playlistsSkipped"] == ["List 50", "List 51", "List 52"]
+
+
+def test_excluded_playlists_do_not_use_cap_slots(monkeypatch) -> None:
+    payload, loaded = _preview_with_many_playlists(monkeypatch, 53, ["p0", "p1", "p2"])
+
+    assert payload["comparison"]["playlistsSkipped"] == []
+    assert {"p0", "p1", "p2", "p52"} <= set(loaded)
+
+
+def test_all_playlists_lists_past_200_and_flags_a_cut_off_list(monkeypatch) -> None:
+    pages = []
+
+    def fake_page(session_id, limit, offset):
+        pages.append(offset)
+        return {"items": [{"id": f"p{i}", "name": f"L{i}"} for i in range(offset, min(offset + limit, 350))], "total": 350}
+
+    monkeypatch.setattr("app.services.playlist_analysis.get_my_playlists_for_session", fake_page)
+
+    response = client.get("/api/playlists", cookies=SESSION_COOKIE)
+
+    assert len(response.json()["items"]) == 350
+    assert response.json()["truncated"] is False
+    monkeypatch.setattr(sifter_route, "ALL_PLAYLISTS_LIMIT", 100)
+    assert client.get("/api/playlists", cookies=SESSION_COOKIE).json()["truncated"] is True
