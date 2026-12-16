@@ -1523,6 +1523,7 @@ function setSifterBusy(isBusy) {
 }
 
 function resetSifterState() {
+  sifterState.pendingPreview = null;
   sifterState.sourcePlaylistId = "";
   sifterState.suggestions = [];
   sifterState.newPlaylistSuggestions = [];
@@ -1777,6 +1778,10 @@ async function previewSiftSuggestions() {
   }
 
   const sourcePlaylistId = playlistItemsState.selectedPlaylistId;
+  const previewId = Symbol();
+  sifterState.pendingPreview = previewId;
+  const isCurrent = () => sifterState.pendingPreview === previewId &&
+    playlistItemsState.selectedPlaylistId === sourcePlaylistId;
   setSifterBusy(true);
   setSifterStatus(`Building sift suggestions for ${getSelectedPlaylistName()}... This can take a moment.`);
   setSifterApplyStatus("");
@@ -1787,6 +1792,7 @@ async function previewSiftSuggestions() {
   }
   try {
     const preview = await apiSiftPreviewStream(sourcePlaylistId, (event) => {
+      if (!isCurrent()) return;
       if (sifterProgressElement) {
         sifterProgressElement.value = event.percent;
       }
@@ -1795,12 +1801,7 @@ async function previewSiftSuggestions() {
       excludedPlaylistIds: [...sifterState.excludedPlaylistIds],
       sortOnly: Boolean(document.getElementById("sifter-sort-only")?.checked),
     });
-    // Filtering the picker does not change the source of a pending preview.
-    const selectedNow = playlistItemsState.selectedPlaylistId;
-    if (selectedNow && selectedNow !== sourcePlaylistId) {
-      setSifterStatus("Playlist changed during the sift. Press Sift again.");
-      return;
-    }
+    if (!isCurrent()) return;
     sifterState.sourcePlaylistId = sourcePlaylistId;
     sifterState.suggestions = Array.isArray(preview.suggestions) ? preview.suggestions : [];
     sifterState.newPlaylistSuggestions = Array.isArray(preview.newPlaylistSuggestions)
@@ -1823,12 +1824,16 @@ async function previewSiftSuggestions() {
         : `Loaded ${sifterState.suggestions.length} suggestions. Review and apply below.`,
     );
   } catch (error) {
+    if (!isCurrent()) return;
     setSifterStatus(
       error && typeof error.message === "string" && error.message ? error.message : "Sift preview failed.",
     );
   } finally {
-    hideElement(sifterProgressElement);
-    setSifterBusy(false);
+    if (!sifterState.pendingPreview || sifterState.pendingPreview === previewId) {
+      sifterState.pendingPreview = null;
+      hideElement(sifterProgressElement);
+      setSifterBusy(false);
+    }
   }
 }
 
