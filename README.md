@@ -54,7 +54,8 @@ Open http://127.0.0.1:8000/ and:
 
 - `GET /api/playlists/{playlist_id}/analysis` — read-only playlist metadata analysis.
 - `POST /api/playlists/{playlist_id}/sift-preview` — read-only classification preview.
-  Body: `{"includeLastFm": true, "includeOutlierDetection": true, "maxComparisonPlaylists": 25}`.
+  Body: `{"includeLastFm": true, "includeOutlierDetection": true, "sortOnly": false, "maxComparisonPlaylists": 50, "excludedPlaylistIds": []}`.
+  The response names playlists left out by the limit of 50 or that could not be read.
 - `POST /api/sift/apply` — apply reviewed suggestions. Copies tracks only (batched in chunks
   of 100 URIs) and creates new playlists when requested.
 

@@ -1504,12 +1504,16 @@ async function apiSiftApply(payload) {
 // Says plainly when a Sift left playlists out, so a quiet cap never hides them.
 function siftCoverageNote(comparison) {
   const skipped = (comparison && comparison.playlistsSkipped) || [];
+  const unread = (comparison && comparison.playlistsUnread) || [];
+  const list = (names) =>
+    names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
   const notes = [];
+  if (unread.length > 0) {
+    notes.push(`Spotify did not return these playlists, so they were not compared: ${list(unread)}.`);
+  }
   if (skipped.length > 0) {
-    const shown = skipped.slice(0, 5).join(", ");
-    const more = skipped.length > 5 ? ` and ${skipped.length - 5} more` : "";
     notes.push(
-      `Compared with ${comparison.playlistsCompared} playlists. Left out (limit reached): ${shown}${more}. ` +
+      `Compared with ${comparison.playlistsCompared} playlists. Left out (limit reached): ${list(skipped)}. ` +
         "Skip playlists you do not need, then Sift again.",
     );
   }

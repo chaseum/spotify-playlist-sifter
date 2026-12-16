@@ -542,7 +542,7 @@ def test_sift_preview_progress_never_goes_backwards(monkeypatch) -> None:
     assert percents == sorted(percents)
 
 
-def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str]) -> tuple[dict, list[str]]:
+def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str], unreadable: str = "") -> tuple[dict, list[str]]:
     monkeypatch.delenv("LASTFM_API_KEY", raising=False)
     monkeypatch.setattr(
         sifter_route,
@@ -557,6 +557,8 @@ def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str]) -
 
     def fake_fetch_items(session_id, playlist_id):
         loaded.append(playlist_id)
+        if playlist_id == unreadable:
+            raise SpotifyClientError(status_code=502, message="Spotify API unavailable")
         return [_rock_item(0)]
 
     monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", fake_fetch_items)
@@ -582,7 +584,22 @@ def test_excluded_playlists_do_not_use_cap_slots(monkeypatch) -> None:
     payload, loaded = _preview_with_many_playlists(monkeypatch, 53, ["p0", "p1", "p2"])
 
     assert payload["comparison"]["playlistsSkipped"] == []
-    assert {"p0", "p1", "p2", "p52"} <= set(loaded)
+    assert "p52" in loaded
+    assert len(loaded) == 51  # excluding playlists never makes a sift read more
+
+
+def test_excluded_playlists_teach_the_model_when_slots_are_free(monkeypatch) -> None:
+    payload, loaded = _preview_with_many_playlists(monkeypatch, 5, ["p0"])
+
+    assert "p0" in loaded
+    assert payload["comparison"]["playlistsCompared"] == 4
+
+
+def test_sift_preview_names_playlists_it_could_not_read(monkeypatch) -> None:
+    payload, _ = _preview_with_many_playlists(monkeypatch, 3, [], unreadable="p1")
+
+    assert payload["comparison"]["playlistsUnread"] == ["List 1"]
+    assert payload["comparison"]["playlistsCompared"] == 2
 
 
 def test_all_playlists_lists_past_200_and_flags_a_cut_off_list(monkeypatch) -> None:
