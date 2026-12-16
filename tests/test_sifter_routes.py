@@ -543,7 +543,7 @@ def test_sift_preview_progress_never_goes_backwards(monkeypatch) -> None:
     assert percents == sorted(percents)
 
 
-def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str], unreadable: str = "", sizes: dict | None = None) -> tuple[dict, list[str]]:
+def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str], unreadable: str = "") -> tuple[dict, list[str]]:
     monkeypatch.delenv("LASTFM_API_KEY", raising=False)
     monkeypatch.setattr(
         sifter_route,
@@ -551,8 +551,7 @@ def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str], u
         lambda session_id, playlist_id: {"id": playlist_id, "name": "Mix"},
     )
     listed = [{"id": "src", "name": "Mix"}] + [
-        {"id": f"p{i}", "name": f"List {i}", **({"items": {"total": sizes[f"p{i}"]}} if sizes else {})}
-        for i in range(count)
+        {"id": f"p{i}", "name": f"List {i}"} for i in range(count)
     ]
     monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda session_id, max_playlists: listed)
     loaded: list[str] = []
@@ -580,14 +579,6 @@ def test_sift_preview_reports_playlists_left_out_by_the_cap(monkeypatch) -> None
     assert len(loaded) == 51  # source plus 50 comparisons
     assert payload["comparison"]["playlistsCompared"] == 50
     assert payload["comparison"]["playlistsSkipped"] == ["List 50", "List 51", "List 52"]
-
-
-def test_cap_keeps_the_biggest_playlists_and_names_the_rest(monkeypatch) -> None:
-    sizes = {f"p{i}": 10 + i for i in range(53)}  # later playlists are bigger
-    payload, loaded = _preview_with_many_playlists(monkeypatch, 53, [], sizes=sizes)
-
-    assert "p52" in loaded and "p0" not in loaded
-    assert payload["comparison"]["playlistsSkipped"] == ["List 2", "List 1", "List 0"]
 
 
 def test_excluded_playlists_do_not_use_cap_slots(monkeypatch) -> None:

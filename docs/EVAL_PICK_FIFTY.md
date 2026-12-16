@@ -1,8 +1,8 @@
 # Which 50 playlists to compare
 
 Question: with more than 50 open playlists, does the choice of 50 matter, and does a cheap
-choice beat list order? Result: yes it matters a lot, and sorting by item count (already in the
-playlist listing, no extra Spotify call) is a clear gain. Implemented in `_build_sift_preview`.
+choice beat list order? Result after review: NOT ADOPTED. Biggest-first looked like a clear gain
+under uniform track sampling, but that was sampling bias (see "Review checks"); the app is unchanged.
 
 ## Method
 `ml/sifter_holdout.py` setup (15% held out as a "friend mix", classified with `sort_only`), but the
@@ -40,3 +40,20 @@ Final fresh seeds 21-25 (held-out tracks / held-out artists):
 - Held-out tracks are sampled uniformly, so big playlists naturally hold more of them. A friend mix with
   niche taste may favour small playlists more than this measures.
 - Playlists with no count in the listing sort last.
+
+## Review checks (app change reverted)
+1. Even sampling: 5 held-out tracks per playlist, so each playlist is equally likely the home.
+Fresh seeds 31-35, top1 / top3 / precision / inside:
+
+| k | list | random | random of playlists >=50 tracks | biggest first | all 30 |
+|---|------|--------|------|------|------|
+| 10 | .203 / .261 / .26 / .36 | .295 / .342 / .45 / .39 | .302 / .366 / .52 / .42 | .310 / .397 / .54 / .44 | .637 / .788 / .80 / 1.0 |
+| 15 | .339 / .415 / .46 / .53 | .373 / .450 / .59 / .55 | .408 / .509 / .65 / .60 | .424 / .529 / .69 / .60 | same |
+
+Biggest-first beats random by only +.015 top1 (k=10) and +.05 (k=15); the earlier +.28 came from
+big playlists holding most uniformly sampled tracks. Not a clear gain, and it holds only on the
+30-playlist fixture.
+2. Cost: item pages are 50 per request and capped at 500 items per playlist (10 pages), so work is
+bounded at 500 requests for 50 playlists either way. From fixture counts, k=10 list order reads 710 tracks in 20
+requests, biggest-first 2779 tracks in 62 (3.1x); k=15: 1024 tracks / 29 requests vs 3503 / 79 (2.7x).
+A roughly 3x slower sift for a marginal gain, so the change was reverted.
