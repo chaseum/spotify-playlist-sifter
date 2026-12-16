@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from app.services.playlist_model import membership_probabilities, playlist_coherence
+from app.services.playlist_model import membership_probabilities, playlist_coherence, with_related
 
 # Cross-validated on a real 30-playlist library: a top probability >= 0.5 was right ~82% of
 # the time (68% of tracks), >= 0.7 ~90% (40% of tracks).
@@ -327,10 +327,12 @@ def classify_playlist(
     include_outlier_detection: bool = True,
     excluded_playlist_ids: frozenset[str] = frozenset(),
     sort_only: bool = False,
+    related: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """`sort_only`: the source is a mixed bag (a friend's playlist), not a themed home.
 
     It then teaches the model nothing, and every track either goes somewhere or is unmatched.
+    `related`: casefolded artist -> related artists; extra model evidence, none if empty.
     """
     playlists = [source, *others]
     row_of: dict[str, int] = {}
@@ -363,7 +365,9 @@ def classify_playlist(
         for track in unique
     ]
     audio_maps = [track["profile"].get("audio") or {} for track in unique]
-    probabilities = membership_probabilities(token_maps, audio_maps, labels)
+    probabilities = membership_probabilities(
+        with_related(token_maps, related) if related else token_maps, audio_maps, labels
+    )
     if sort_only:  # only tracks with no home yet; filed tracks keep their own evidence
         _pool_same_artist(probabilities, unique, np.flatnonzero(~labels.any(axis=1)).tolist())
     no_topic = (

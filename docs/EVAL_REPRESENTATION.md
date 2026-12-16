@@ -77,5 +77,6 @@ related) gives .737 / .917 / .859 / .698 / .876 on random tracks and .604 / .830
 The plain baseline uses the extra evidence better.
 
 This is the only clear win, and it comes from the extra data, not from the architecture. It is
-not wired into the app: that needs a cached Deezer related-artist fetch in the analysis
-pipeline (2 calls per new artist, within Deezer's limit of about 50 calls per 5 seconds).
+wired into sift preview (`audio_features.start_related_artists`): 2 calls per new artist,
+cached 30 days, sharing the Deezer rate limit. A sift waits at most 5 s for it; a cold cache
+fills in the background and counts fully from a later sift.
