@@ -563,6 +563,9 @@ function renderPlaylists() {
       playlistsStatusElement.textContent = playlistState.error;
     } else if (playlistItems.length === 0) {
       playlistsStatusElement.textContent = "No playlists found.";
+    } else if (filteredPlaylists !== null && allPlaylistsTruncated) {
+      playlistsStatusElement.textContent =
+        `Search covers only your first ${allPlaylistsCache.length} playlists; others are not listed.`;
     } else {
       playlistsStatusElement.textContent = "";
     }
@@ -1089,6 +1092,7 @@ async function loadSelectedPlaylistItems(playlist) {
 // Playlist search: the picker is paged by Spotify (10 at a time), so searching loads the
 // full list once and filters it here by name.
 let allPlaylistsCache = null;
+let allPlaylistsTruncated = false;
 let filteredPlaylists = null;
 
 function showFilteredPlaylists(offset) {
@@ -1123,6 +1127,7 @@ async function searchPlaylists() {
         return;
       }
       allPlaylistsCache = payload && Array.isArray(payload.items) ? payload.items : [];
+      allPlaylistsTruncated = Boolean(payload && payload.truncated);
     } catch (error) {
       if (requestSequence !== playlistRequestSequence) {
         return;
@@ -1496,6 +1501,24 @@ async function apiSiftApply(payload) {
   });
 }
 
+// Says plainly when a Sift left playlists out, so a quiet cap never hides them.
+function siftCoverageNote(comparison) {
+  const skipped = (comparison && comparison.playlistsSkipped) || [];
+  const notes = [];
+  if (skipped.length > 0) {
+    const shown = skipped.slice(0, 5).join(", ");
+    const more = skipped.length > 5 ? ` and ${skipped.length - 5} more` : "";
+    notes.push(
+      `Compared with ${comparison.playlistsCompared} playlists. Left out (limit reached): ${shown}${more}. ` +
+        "Skip playlists you do not need, then Sift again.",
+    );
+  }
+  if (comparison && comparison.listTruncated) {
+    notes.push("Your playlist list was cut off, so some playlists were not considered.");
+  }
+  return notes.length > 0 ? ` ${notes.join(" ")}` : "";
+}
+
 function setSifterStatus(message) {
   if (sifterStatusElement) {
     sifterStatusElement.textContent = message;
@@ -1841,7 +1864,8 @@ async function previewSiftSuggestions() {
     setSifterStatus(
       sifterState.suggestions.length === 0
         ? "No tracks to sift in this playlist."
-        : `Loaded ${sifterState.suggestions.length} suggestions. Review and apply below.`,
+        : `Loaded ${sifterState.suggestions.length} suggestions. Review and apply below.` +
+          siftCoverageNote(preview.comparison),
     );
   } catch (error) {
     if (!isCurrent()) return;
