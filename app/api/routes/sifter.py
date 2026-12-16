@@ -205,6 +205,15 @@ def _writable_playlists(session_id: str, playlists: list[dict]) -> list[dict]:
     ]
 
 
+def _track_count(playlist: dict) -> int:
+    """Item count from the playlist listing (no extra Spotify call); unknown counts last."""
+    for key in ("items", "tracks"):
+        total = (playlist.get(key) or {}).get("total")
+        if isinstance(total, int):
+            return total
+    return -1
+
+
 def _build_sift_preview(
     session_id: str,
     playlist_id: str,
@@ -231,7 +240,10 @@ def _build_sift_preview(
         # Playlists that can be suggested take the slots first; excluded ones only teach the model,
         # so they fill what is left and never raise the cost above the cap.
         excluded_ids = set(payload.excludedPlaylistIds)
-        open_playlists = [p for p in candidates if p["id"] not in excluded_ids]
+        # Biggest first: they hold most tracks, so the cap keeps the likeliest homes (docs/EVAL_PICK_FIFTY.md).
+        open_playlists = sorted(
+            (p for p in candidates if p["id"] not in excluded_ids), key=_track_count, reverse=True
+        )
         skipped = open_playlists[payload.maxComparisonPlaylists :]
         excluded = [p for p in candidates if p["id"] in excluded_ids]
         comparison_playlists = (open_playlists + excluded)[: payload.maxComparisonPlaylists]
