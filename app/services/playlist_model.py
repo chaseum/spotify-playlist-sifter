@@ -101,6 +101,7 @@ def membership_probabilities(
     token_maps: list[dict[str, float]],
     audio_maps: list[dict[str, Any]],
     labels: np.ndarray,
+    groups: list[str] | None = None,
 ) -> np.ndarray:
     """Cross-validated P(track belongs to playlist), rows normalized to sum to 1.
 
@@ -108,6 +109,8 @@ def membership_probabilities(
     1 where the playlist holds the track). A track with an empty token map has nothing to
     compare and gets all-zero probabilities. A row in no playlist is scored but never
     trained on: an unsorted track is not evidence against any playlist.
+    `groups` (one key per row, e.g. the artist) keeps rows with the same key in one fold, so
+    a track is never scored by a model that saw its siblings.
     """
     rows, classes = labels.shape
     probabilities = np.zeros((rows, classes))
@@ -132,8 +135,15 @@ def membership_probabilities(
 
     trees = np.zeros((rows, classes))
     trainable = usable & labels.any(axis=1)
-    folds = KFold(min(FOLDS, rows), shuffle=True, random_state=RANDOM_SEED)
-    for train, test in folds.split(np.arange(rows)):
+    if groups is None:
+        splits = KFold(min(FOLDS, rows), shuffle=True, random_state=RANDOM_SEED).split(np.arange(rows))
+    else:
+        keys = sorted(set(groups))
+        np.random.RandomState(RANDOM_SEED).shuffle(keys)
+        fold_of = {key: i % FOLDS for i, key in enumerate(keys)}
+        fold = np.array([fold_of[g] for g in groups])
+        splits = [(np.flatnonzero(fold != k), np.flatnonzero(fold == k)) for k in range(FOLDS)]
+    for train, test in splits:
         train = train[trainable[train]]
         if train.size == 0:
             continue
