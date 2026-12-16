@@ -41,7 +41,6 @@ from app.services import playlist_model as pm
 
 AUDIO_DIMS, COLLAB_DIMS, META_DIMS, CODE_DIMS = 16, 16, 32, 32
 DROP_MODALITY, NOISE, COPIES = 0.3, 0.1, 3
-RELATED_LIMIT = 20
 SEED = 0
 
 
@@ -116,21 +115,6 @@ def representation_scores(audio, meta, tokens, labels, train, usable) -> np.ndar
     return out
 
 
-def with_related(token_maps, related: dict[str, list[str]]):
-    """Add rel:<artist> for each artist and its related artists (outside listening data)."""
-    out = []
-    for tokens in token_maps:
-        extra = {}
-        for t in tokens:
-            if t.startswith("artist:"):
-                name = t.partition(":")[2]
-                extra[f"rel:{name}"] = 1.0
-                for i, other in enumerate(related.get(name, [])[:RELATED_LIMIT]):
-                    extra.setdefault(f"rel:{other}", 0.5 / (1 + i / 5))
-        out.append({**tokens, **extra} if tokens else {})
-    return out
-
-
 def membership_probabilities(token_maps, audio_maps, labels, stack_with_base=True, related=None) -> np.ndarray:
     """Drop-in for playlist_model.membership_probabilities (same contract).
 
@@ -146,7 +130,7 @@ def membership_probabilities(token_maps, audio_maps, labels, stack_with_base=Tru
     tokens = normalize(TfidfTransformer().fit_transform(DictVectorizer().fit_transform(token_maps)))
     meta = TruncatedSVD(min(META_DIMS, tokens.shape[1] - 1), random_state=SEED).fit_transform(tokens)
     if related:
-        tokens = normalize(TfidfTransformer().fit_transform(DictVectorizer().fit_transform(with_related(token_maps, related))))
+        tokens = normalize(TfidfTransformer().fit_transform(DictVectorizer().fit_transform(pm.with_related(token_maps, related))))
     audio = audio_code(audio_maps)
     scores = np.zeros(labels.shape)
     for tr, te in KFold(pm.FOLDS, shuffle=True, random_state=SEED).split(rows):

@@ -5,7 +5,8 @@ several. Probabilities are cross-validated: each track is scored by a model that
 it, so a playlist's own tracks are not flattered by memorising them.
 
 Features: TF-IDF of metadata tokens (artist, album, genre, tags, ...) plus standardized
-audio numbers (ReccoBeats features and librosa descriptors of the Deezer preview).
+audio numbers (ReccoBeats features and librosa descriptors of the Deezer preview), plus,
+when available, related artists from outside listening data (see with_related).
 """
 
 import warnings
@@ -40,6 +41,7 @@ TREES = 100
 TREES_MIN_LEAF = 2
 TREES_TOKEN_DIMENSIONS = 60
 TREES_BLEND = 0.5
+RELATED_LIMIT = 20  # fixed before evaluation, not tuned (docs/EVAL_REPRESENTATION.md)
 # Averaging flattens probabilities; this restores what the classifier thresholds expect.
 BLEND_SHARPEN = 1.3
 # How much each kind of metadata counts, on top of the weights the tokens arrive with.
@@ -53,6 +55,23 @@ PREFIX_WEIGHTS = {
     "duration": 0.6,
     "explicit": 2.85,
 }
+
+
+def with_related(
+    token_maps: list[dict[str, float]], related: dict[str, list[str]]
+) -> list[dict[str, float]]:
+    """Add rel:<artist> for each artist and its related artists (casefolded names)."""
+    out = []
+    for tokens in token_maps:
+        extra: dict[str, float] = {}
+        for t in tokens:
+            if t.startswith("artist:"):
+                name = t.partition(":")[2]
+                extra[f"rel:{name}"] = 1.0
+                for i, other in enumerate(related.get(name, [])[:RELATED_LIMIT]):
+                    extra.setdefault(f"rel:{other}", 0.5 / (1 + i / 5))
+        out.append({**tokens, **extra} if tokens else {})
+    return out
 
 
 def _audio_block(audio_maps: list[dict[str, Any]]) -> sparse.csr_matrix | None:
