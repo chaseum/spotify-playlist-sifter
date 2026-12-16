@@ -17,8 +17,9 @@ from app.services.playlist_model import membership_probabilities, playlist_coher
 # the time (68% of tracks), >= 0.7 ~90% (40% of tracks).
 COPY_MIN_FIT = 0.5
 COPY_MIN_MARGIN = 0.15
-OUTLIER_MAX_CURRENT_FIT = 0.1
-OUTLIER_MIN_OTHER_FIT = 0.5
+# Planted-misfit eval (docs/EVAL_CLEANING.md): 0.1/0.5 flagged 7.8% of entries at .18 precision.
+OUTLIER_MAX_CURRENT_FIT = 0.02
+OUTLIER_MIN_OTHER_FIT = 0.54
 WEAK_OTHER_FIT = 0.3
 # A playlist whose own tracks the model scores barely above chance has no coherent topic
 # (a DJ mix, a random bin): never a target, never flagged. On a real library the two such

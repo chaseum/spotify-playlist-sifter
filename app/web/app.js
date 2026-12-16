@@ -1408,6 +1408,7 @@ const sifterState = {
   busy: false,
   statusMessage: "",
   sourcePlaylistId: "",
+  sortOnly: true,
   suggestions: [],
   newPlaylistSuggestions: [],
   excludedPlaylistIds: loadExclusions(),
@@ -1700,7 +1701,8 @@ function renderSifterSuggestions() {
     if (isSelectableSuggestion(suggestion)) {
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
-      checkbox.checked = suggestion.action === "copy_to_playlist";
+      // Mixed playlist: copies start ticked. Not-mixed (does-not-belong) review: nothing does.
+      checkbox.checked = sifterState.sortOnly && suggestion.action === "copy_to_playlist";
       checkbox.dataset.trackUri = suggestion.trackUri;
       checkbox.dataset.role = "sifter-copy";
       checkboxCell.appendChild(checkbox);
@@ -1838,6 +1840,7 @@ async function previewSiftSuggestions() {
     showElement(sifterProgressElement);
   }
   try {
+    const sortOnly = Boolean(document.getElementById("sifter-sort-only")?.checked);
     const preview = await apiSiftPreviewStream(sourcePlaylistId, (event) => {
       if (!isCurrent()) return;
       if (sifterProgressElement) {
@@ -1846,10 +1849,11 @@ async function previewSiftSuggestions() {
       setSifterStatus(`${event.message}... (${event.percent}%)`);
     }, {
       excludedPlaylistIds: [...sifterState.excludedPlaylistIds],
-      sortOnly: Boolean(document.getElementById("sifter-sort-only")?.checked),
+      sortOnly,
     });
     if (!isCurrent()) return;
     sifterState.sourcePlaylistId = sourcePlaylistId;
+    sifterState.sortOnly = sortOnly;
     sifterState.suggestions = Array.isArray(preview.suggestions) ? preview.suggestions : [];
     sifterState.newPlaylistSuggestions = Array.isArray(preview.newPlaylistSuggestions)
       ? preview.newPlaylistSuggestions

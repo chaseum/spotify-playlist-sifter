@@ -3,6 +3,7 @@ import math
 import numpy as np
 
 from app.services.playlist_classifier import (
+    WEAK_OTHER_FIT,
     PlaylistTracks,
     _classify_track,
     _suggest_new_playlists,
@@ -134,7 +135,7 @@ def test_classify_track_flags_possible_outlier() -> None:
     suggestion = _classify_track(
         track,
         vector,
-        current_fit=0.05,
+        current_fit=0.01,
         other_centroids=[("p2", "Other", {"a": 0.6})],
         include_outlier_detection=True,
     )
@@ -449,3 +450,31 @@ def test_repeated_source_track_gets_one_suggestion() -> None:
     source = PlaylistTracks("mix", "mix", [track, track])
     result = classify_playlist(source, [PlaylistTracks("p", "p", [])], sort_only=True)
     assert len(result["suggestions"]) == 1
+
+
+def test_rows_the_tighter_outlier_rule_drops_are_copies_not_new_playlist_material() -> None:
+    # Old rule flagged own < 0.1 and other >= 0.5. Own 0.05 / other 1.0 no longer does.
+    suggestion = _classify_track(
+        _track("spotify:track:x", {"a": 1.0}),
+        {"a": 1.0},
+        current_fit=0.05,
+        other_centroids=[("p2", "Other", {"a": 1.0})],
+        include_outlier_detection=True,
+    )
+
+    assert suggestion["action"] == "copy_to_playlist"  # the UI leaves it unticked in this mode
+    # _suggest_new_playlists only groups no_strong_fit rows with a weak best fit.
+    assert not (suggestion["action"] == "no_strong_fit" and suggestion["bestOtherFit"] < WEAK_OTHER_FIT)
+
+
+def test_sort_only_output_does_not_depend_on_the_outlier_constants(monkeypatch) -> None:
+    import app.services.playlist_classifier as pc
+
+    (rock, jazz), _ = _library()
+    source = PlaylistTracks(
+        "src", "Mix", [_track("spotify:track:r", dict(ROCK_TOKENS)), _track("spotify:track:j", dict(JAZZ_TOKENS))]
+    )
+    new = classify_playlist(source, [rock, jazz], sort_only=True)
+    monkeypatch.setattr(pc, "OUTLIER_MAX_CURRENT_FIT", 0.1)
+    monkeypatch.setattr(pc, "OUTLIER_MIN_OTHER_FIT", 0.5)
+    assert classify_playlist(source, [rock, jazz], sort_only=True) == new
