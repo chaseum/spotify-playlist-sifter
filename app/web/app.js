@@ -1150,7 +1150,8 @@ async function siftPlaylist(playlist) {
     return;
   }
   await loadSelectedPlaylistItems(playlist);
-  if (playlistItemsState.selectedPlaylistId === getPlaylistId(playlist)) {
+  // Checked again: a double click or the Preview button can start a sift while items load.
+  if (!sifterState.busy && playlistItemsState.selectedPlaylistId === getPlaylistId(playlist)) {
     await previewSiftSuggestions();
   }
 }
@@ -1469,7 +1470,9 @@ async function apiSiftPreviewStream(playlistId, onProgress, options = {}) {
   };
 
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch(() => {
+      throw { status: 0, message: "Sift preview ended unexpectedly" };
+    });
     buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
     const lines = buffer.split("\n");
     buffer = lines.pop();

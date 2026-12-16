@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 from fastapi import HTTPException
@@ -518,3 +519,23 @@ def test_sift_apply_counts_chunks_added_before_a_failure(monkeypatch) -> None:
     assert payload["createdPlaylists"][0]["playlistId"] == "new-1"
     assert payload["createdPlaylists"][0]["addedTrackCount"] == 0
     assert len(payload["errors"]) == 2
+
+
+def test_sift_preview_progress_never_goes_backwards(monkeypatch) -> None:
+    playlists = [{"id": f"p{i}", "name": f"P{i}"} for i in range(8)]
+    monkeypatch.setattr(sifter_route, "get_playlist_for_session", lambda **kw: {"name": "S"})
+    monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda sid, max_playlists: playlists)
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", lambda sid, pid: [])
+    monkeypatch.setattr(sifter_route, "fetch_genres_by_artist_id", lambda sid, ids: {})
+    monkeypatch.setattr(sifter_route, "enrich_profiles", lambda **kw: None)
+    percents: list[int] = []
+
+    def report(percent: int, message: str) -> None:
+        if "(1/" in message:
+            time.sleep(0.2)  # a slow first report must not be overtaken
+        percents.append(percent)
+
+    sifter_route._build_sift_preview(
+        "s", "source", sifter_route.SiftPreviewRequest(includeLastFm=False, includeAudio=False), report
+    )
+    assert percents == sorted(percents)

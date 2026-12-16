@@ -23,3 +23,8 @@ h1 {
 #sifter-suggestions {
   overflow-x: auto;
 }
+
+/* Without a floor the Reasons column is squeezed and every row grows very tall. */
+#sifter-suggestions td:last-child {
+  min-width: 240px;
+}
