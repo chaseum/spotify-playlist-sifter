@@ -102,7 +102,7 @@ rate, and the existing rule reaches the same precision there by tightening its t
 (mostly wrong). Not changed here; the constants were tuned by grid on seeds 1-12 and need
 a decision before they move.
 
-Runtime of the preview scoring step (`classify_playlist`, one source of ~140 tracks, 29
+Runtime of the preview scoring step (`classify_playlist`, one source playlist, 29
 others, single thread): 1.2-1.6 s, unchanged since the app is. The learned score would add a
 second artist-grouped model fit of 1.1-1.5 s per preview (about double), unless the grouped
 folds replaced the current ones, which would also change the `sort_only` path.
