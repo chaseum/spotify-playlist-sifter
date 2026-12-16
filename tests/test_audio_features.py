@@ -1,4 +1,5 @@
 import io
+import threading
 
 import numpy as np
 import pytest
@@ -139,3 +140,47 @@ class _Recorder:
 
     def start(self) -> None:
         self.started.append((self.target, self.args))
+
+
+def _fake_deezer(url):
+    if "isrc:" in url:
+        return {"id": 1, "artist": {"id": 7}}
+    assert "/artist/7/related" in url
+    return {"data": [{"name": "Other Band"}]}
+
+
+ARTIST = [{"artist_names": ["Some Band"], "isrc": "USUM71703861"}]
+
+
+def test_related_artists_are_looked_up_then_cached(monkeypatch) -> None:
+    monkeypatch.setattr(af, "_get_json", _fake_deezer)
+    assert af.start_related_artists(ARTIST)() == {"some band": ["other band"]}
+
+    monkeypatch.setattr(af, "_get_json", lambda url: pytest.fail("cached"))
+    assert af.start_related_artists(ARTIST)() == {"some band": ["other band"]}
+
+
+@pytest.mark.parametrize("answer", [None, {"error": {"code": 4}}, RuntimeError()])
+def test_related_artists_failure_is_silent_and_not_cached(monkeypatch, answer) -> None:
+    def broken(url):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(af, "_get_json", broken)
+    assert af.start_related_artists(ARTIST)() == {}
+
+    monkeypatch.setattr(af, "_get_json", _fake_deezer)
+    assert af.start_related_artists(ARTIST)() == {"some band": ["other band"]}
+
+
+def test_slow_related_lookup_does_not_hold_up_the_sift(monkeypatch) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(af, "RELATED_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(af, "_get_json", lambda url: release.wait(5) and None)
+    try:
+        assert af.start_related_artists(ARTIST)() == {}
+    finally:
+        release.set()
+        assert af._related_lock.acquire(timeout=5)
+        af._related_lock.release()

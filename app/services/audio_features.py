@@ -12,16 +12,17 @@ import io
 import json
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 import numpy as np
 import soundfile as sf
 
-from app.services.metadata_cache import get_cached_many, set_cached_many
+from app.services.metadata_cache import get_cached_many, set_cached_json, set_cached_many
 
 RECCO_NAMESPACE = "audio_recco"
 DEEZER_NAMESPACE = "audio_deezer"
@@ -46,8 +47,13 @@ ANALYSIS_RATE = 22050
 LIBROSA_DIMENSIONS = 71
 HTTP_TIMEOUT_SECONDS = 10
 
+RELATED_NAMESPACE = "deezer_related"
+RELATED_ARTIST_URL = "https://api.deezer.com/artist/{}/related?limit=50"
+RELATED_WAIT_SECONDS = 5  # longest a sift waits; the lookup carries on for the next one
+
 _deezer_lock = threading.Lock()
 _prefetch_lock = threading.Lock()
+_related_lock = threading.Lock()
 _deezer_last_request = 0.0
 
 
@@ -222,3 +228,76 @@ def get_audio_features(pairs: list[tuple[str, str]]) -> dict[str, dict[str, Any]
     if len(deezer) < len({isrc for _, isrc in pairs if isrc}) and _prefetch_lock.acquire(blocking=False):
         threading.Thread(target=_prefetch_previews, args=(pairs,), daemon=True).start()
     return {tid: {**recco.get(tid, {}), **deezer.get(tid, {})} for tid in dict.fromkeys(ids)}
+
+
+def _deezer_api(url: str) -> dict[str, Any] | None:
+    """{} is a real "no such thing"; None is a failure (quota, outage) and is not cached."""
+    _throttle_deezer()
+    body = _get_json(url)
+    if not isinstance(body, dict):
+        return None
+    if "error" in body:
+        error = body["error"]
+        return {} if isinstance(error, dict) and error.get("code") == 800 else None
+    return body
+
+
+def _related_names(isrc: str, deadline: float) -> list[str] | None:
+    if time.monotonic() > deadline:
+        return None
+    track = _deezer_api(f"{DEEZER_URL}{quote(isrc, safe='')}")
+    if track is None:
+        return None
+    artist_id = (track.get("artist") or {}).get("id")
+    if not isinstance(artist_id, int):
+        return []
+    payload = _deezer_api(RELATED_ARTIST_URL.format(artist_id))
+    if payload is None:
+        return None
+    return [a["name"].strip().casefold() for a in payload.get("data", []) if a.get("name")]
+
+
+def _fetch_related(isrc_by_artist: dict[str, str]) -> None:
+    try:
+        cached = get_cached_many(RELATED_NAMESPACE, list(isrc_by_artist))
+        misses = [name for name in isrc_by_artist if name not in cached]
+        deadline = time.monotonic() + DEEZER_TIME_BUDGET_SECONDS
+        with ThreadPoolExecutor(max_workers=DEEZER_WORKERS) as pool:
+            fetched = pool.map(lambda n: _related_names(isrc_by_artist[n], deadline), misses)
+            for name, names in zip(misses, fetched):
+                if names is not None:  # saved as they arrive, so a waiting sift can use them
+                    ttl = POSITIVE_TTL_SECONDS if names else NEGATIVE_TTL_SECONDS
+                    set_cached_json(RELATED_NAMESPACE, name, names, ttl)
+    except Exception:  # noqa: BLE001 - optional evidence must never break a sift
+        pass
+    finally:
+        _related_lock.release()
+
+
+def start_related_artists(
+    profiles: list[dict[str, Any]],
+) -> Callable[[], dict[str, list[str]]]:
+    """Look up related artists in the background; call the result to collect what is known.
+
+    Sends Deezer only ISRCs and Deezer artist ids. Any failure just means fewer entries.
+    """
+    isrc_by_artist: dict[str, str] = {}
+    for profile in profiles:
+        if profile["artist_names"] and profile["isrc"]:
+            isrc_by_artist.setdefault(profile["artist_names"][0].casefold(), profile["isrc"])
+
+    thread = None
+    if isrc_by_artist and _related_lock.acquire(blocking=False):
+        thread = threading.Thread(target=_fetch_related, args=(isrc_by_artist,), daemon=True)
+        thread.start()
+
+    def collect() -> dict[str, list[str]]:
+        if thread:
+            thread.join(RELATED_WAIT_SECONDS)
+        try:
+            cached = get_cached_many(RELATED_NAMESPACE, list(isrc_by_artist))
+        except Exception:  # noqa: BLE001
+            return {}
+        return {name: names for name, names in cached.items() if isinstance(names, list) and names}
+
+    return collect

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.services.audio_features import start_related_artists
 from app.services.lastfm_client import LastFmStats, is_lastfm_enabled
 from app.services.playlist_analysis import (
     build_playlist_analysis,
@@ -279,6 +280,7 @@ def _build_sift_preview(
         all_profiles = source_profiles + [
             profile for profiles in comparison_profiles.values() for profile in profiles
         ]
+        related_artists = start_related_artists(all_profiles)  # runs alongside the steps below
         all_artist_ids = [
             artist_id for profile in all_profiles for artist_id in profile["artist_ids"]
         ]
@@ -328,6 +330,7 @@ def _build_sift_preview(
         include_outlier_detection=payload.includeOutlierDetection,
         excluded_playlist_ids=frozenset(payload.excludedPlaylistIds),
         sort_only=payload.sortOnly,
+        related=related_artists(),
     )
     result["enrichment"] = stats.as_dict()
     result["comparison"] = {
