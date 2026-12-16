@@ -439,3 +439,13 @@ def test_sort_only_pools_unsorted_tracks_by_artist():
     _pool_same_artist(probabilities, tracks, [0, 1, 2])
 
     assert np.allclose(probabilities, [[0.75, 0.25], [0.45, 0.55], [0.2, 0.8]])
+
+
+def test_repeated_source_track_gets_one_suggestion() -> None:
+    track = {
+        "profile": {"uri": "spotify:track:a", "name": "a", "artist_names": ["x"]},
+        "tokens": {"artist:x": 1.0},
+    }
+    source = PlaylistTracks("mix", "mix", [track, track])
+    result = classify_playlist(source, [PlaylistTracks("p", "p", [])], sort_only=True)
+    assert len(result["suggestions"]) == 1

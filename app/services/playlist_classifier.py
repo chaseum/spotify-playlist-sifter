@@ -387,7 +387,8 @@ def classify_playlist(
     suggestions: list[dict[str, Any]] = []
     suggestions_by_uri: dict[str, dict[str, Any]] = {}
     unmatched: list[tuple[dict[str, Any], dict[str, float]]] = []
-    for track in source.tracks:
+    # One row per track: with a repeat, unticking one row would still copy the other.
+    for track in {t["profile"]["uri"]: t for t in source.tracks}.values():
         row = row_of[track["profile"]["uri"]]
         vector = vectorize(track["tokens"], idf)
         has_identity = bool(token_maps[row])
