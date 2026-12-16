@@ -1523,7 +1523,12 @@ function setSifterBusy(isBusy) {
 }
 
 function resetSifterState() {
-  sifterState.pendingPreview = null;
+  // A sift or analysis still running belongs to the old source: free the controls now.
+  if (sifterState.pendingPreview) {
+    sifterState.pendingPreview = null;
+    hideElement(sifterProgressElement);
+    setSifterBusy(false);
+  }
   sifterState.sourcePlaylistId = "";
   sifterState.suggestions = [];
   sifterState.newPlaylistSuggestions = [];
@@ -1756,18 +1761,26 @@ async function analyzeSelectedPlaylist() {
     return;
   }
 
+  const runId = Symbol();
+  sifterState.pendingPreview = runId;
+  const isCurrent = () => sifterState.pendingPreview === runId;
   setSifterBusy(true);
   setSifterStatus(`Analyzing ${getSelectedPlaylistName()}...`);
   try {
     const analysis = await apiGetPlaylistAnalysis(playlistItemsState.selectedPlaylistId);
+    if (!isCurrent()) return;
     renderSifterAnalysis(analysis);
     setSifterStatus("");
   } catch (error) {
+    if (!isCurrent()) return;
     setSifterStatus(
       error && typeof error.message === "string" && error.message ? error.message : "Analysis failed.",
     );
   } finally {
-    setSifterBusy(false);
+    if (isCurrent()) {
+      sifterState.pendingPreview = null;
+      setSifterBusy(false);
+    }
   }
 }
 
@@ -1829,7 +1842,8 @@ async function previewSiftSuggestions() {
       error && typeof error.message === "string" && error.message ? error.message : "Sift preview failed.",
     );
   } finally {
-    if (!sifterState.pendingPreview || sifterState.pendingPreview === previewId) {
+    // After a reset the controls are already free and may belong to a newer run.
+    if (sifterState.pendingPreview === previewId) {
       sifterState.pendingPreview = null;
       hideElement(sifterProgressElement);
       setSifterBusy(false);

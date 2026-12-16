@@ -166,3 +166,24 @@ test("blocked or malformed storage warns without disabling in-session exclusions
   assert.equal(context.exclusionWarning.hidden, true);
   assert.deepEqual([...context.loadExclusions()], ["jazz"]);
 });
+
+test("switching source mid-run frees the controls and drops the late analysis", async () => {
+  let resolve, busy, rendered = 0;
+  const context = {
+    playlistItemsState: { selectedPlaylistId: "a" }, sifterState: {},
+    sifterProgressElement: null, sifterAnalysisElement: null, sifterSuggestionsElement: null,
+    sifterNewPlaylistsElement: null, sifterApplyButton: null,
+    isPlaylistSelected: () => true, getSelectedPlaylistName: () => "A",
+    setSifterBusy: (value) => { busy = value; },
+    setSifterStatus() {}, setSifterApplyStatus() {}, hideElement() {},
+    renderSifterAnalysis: () => { rendered += 1; },
+    apiGetPlaylistAnalysis: () => new Promise((done) => { resolve = done; }),
+  };
+  vm.runInNewContext(grab("function resetSifterState(") + "\n" + grab("async function analyzeSelectedPlaylist()"), context);
+  const pending = context.analyzeSelectedPlaylist();
+  context.resetSifterState();
+  assert.equal(busy, false);
+  resolve({});
+  await pending;
+  assert.equal(rendered, 0);
+});
