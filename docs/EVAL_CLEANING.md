@@ -68,3 +68,41 @@ The model beats the corrected baseline by about 2x precision at 1-3% (chance 2.8
 enough to show as a ranked "review these" list of the top 2-3% of entries (roughly half are
 planted misfits on this test, probably more on real data). Beyond 5% flags are mostly noise,
 and the suggested destination is right at top-1 only about half the time.
+
+## Existing `possible_outlier` rule vs the learned score (Dec 16 2026)
+
+Question: should the app's `possible_outlier` (own fit < 0.1 and best other fit >= 0.5) use the
+outside-share score? Measured through `classify_playlist` as the app runs it (one playlist as
+source, the other 29 as comparison, `sort_only` False, outlier detection on, no-topic playlists
+excluded), on every topical playlist in turn, with the planting of `plant()` (100 moved
+memberships, 4,039 entries scored). The learned score used the same fit with folds grouped by
+artist, and a flag threshold per playlist that is a fixed score (chosen on seeds 1-12), so
+small playlists need no share. Scores from the per-playlist run match the library-wide run
+(same rows, same classes). Entries of playlists the artist-grouped model finds topicless are
+never flagged by the learned score and count as misses.
+
+Final seeds 909/1010/1111, run once, median [min-max]:
+
+| flag rule | flagged | precision | recall | wrong flags | planted ending as copy |
+|---|---|---|---|---|---|
+| current rule (0.1 / 0.5) | 7.8% [7.7-8.0] | .18 [.18-.19] | .59 [.58-.59] | 259 [251-268] | 0 [0-1] |
+| learned, threshold for the rule's rate (seeds 1-12) | 7.0% [6.7-7.1] | .21 [.17-.23] | .57 [.49-.66] | 216 [215-238] | |
+| learned, top 3% by rank | 3.0% | .38 [.35-.39] | .47 [.42-.47] | | |
+| learned, threshold for 3% (seeds 1-12) | 2.6% [2.3-2.6] | .41 [.40-.42] | .42 [.39-.43] | 63 [55-63] | |
+| current rule retuned to about 3% (fit < 0.02, other >= 0.54, seeds 1-12) | 2.9% [2.9-3.3] | .41 [.38-.47] | .56 [.44-.56] | 72 [63-79] | 0 [0-1] |
+
+Seeds 1-12 for the current rule: 7.7% flagged, precision .19 [.17-.22], recall .59 [.51-.68].
+Of the planted misfits the rule flags, the suggested target is the original playlist for about
+half (50 of 100 moved, median).
+
+Decision: no app change. At the rule's own flag rate the learned score is no better
+(precision .18 vs .21 with ranges overlapping). Its advantage appears only at a lower flag
+rate, and the existing rule reaches the same precision there by tightening its two constants
+(.41 vs .41), without another model fit. The rule's real flaw is flagging 7.7% of a playlist
+(mostly wrong). Not changed here; the constants were tuned by grid on seeds 1-12 and need
+a decision before they move.
+
+Runtime of the preview scoring step (`classify_playlist`, one source of ~140 tracks, 29
+others, single thread): 1.2-1.6 s, unchanged since the app is. The learned score would add a
+second artist-grouped model fit of 1.1-1.5 s per preview (about double), unless the grouped
+folds replaced the current ones, which would also change the `sort_only` path.
