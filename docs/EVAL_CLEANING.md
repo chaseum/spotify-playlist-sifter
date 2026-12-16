@@ -106,3 +106,9 @@ Runtime of the preview scoring step (`classify_playlist`, one source playlist, 2
 others, single thread): 1.2-1.6 s, unchanged since the app is. The learned score would add a
 second artist-grouped model fit of 1.1-1.5 s per preview (about double), unless the grouped
 folds replaced the current ones, which would also change the `sort_only` path.
+
+Before moving the constants: changing them alone is unsafe. Every row they stop flagging has
+other fit >= 0.5 and own fit < 0.1, so it falls through to `copy_to_playlist`, whose rows start
+ticked in the review table (outlier rows do not). The "planted ending as copy" column does not
+show this, because the rows affected are mostly unplanted. The change needs those rows to stay
+unticked and out of the new-playlist suggestions, with a test for both.
