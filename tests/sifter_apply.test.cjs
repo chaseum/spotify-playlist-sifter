@@ -62,3 +62,12 @@ test("a playlist list still loading during a create is requested again", async (
   });
   assert.equal(searches, 1);
 });
+
+test("a lost response after asking for a new playlist drops the cached list", async () => {
+  const context = await run({
+    collectSifterApplyPayload: () => ({ copies: [], newPlaylists: [{ name: "new" }] }),
+    apiSiftApply: async () => { throw new Error("Failed to fetch"); },
+    allPlaylistsCache: [{ id: "old" }],
+  });
+  assert.equal(context.allPlaylistsCache, null);
+});

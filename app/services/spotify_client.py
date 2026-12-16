@@ -2,8 +2,9 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from typing import Any, Callable
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
@@ -123,8 +124,11 @@ def _spotify_request_json_once(
         raise SpotifyClientError(
             status_code=exc.code, message=message, retry_after=retry_after
         ) from exc
-    except URLError as exc:
-        raise SpotifyClientError(status_code=502, message="Spotify API unavailable") from exc
+    except (OSError, HTTPException) as exc:  # URLError, plus a timeout or cut connection mid-reply
+        message = "Spotify API unavailable"
+        if method != "GET":
+            message = "Spotify did not confirm the change; it may still have been made"
+        raise SpotifyClientError(status_code=502, message=message) from exc
 
     if not body:
         return {}
@@ -160,7 +164,7 @@ def _refresh_access_token(refresh_token: str) -> dict[str, Any]:
                 payload = None
         message = _extract_error_message(payload, "Not authorized")
         raise SpotifyClientError(status_code=401, message=message, auth_error=True) from exc
-    except URLError as exc:
+    except (OSError, HTTPException) as exc:
         raise SpotifyClientError(status_code=502, message="Spotify token endpoint unavailable") from exc
 
     token_data = _decode_json(body)
