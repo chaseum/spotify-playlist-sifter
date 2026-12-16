@@ -219,3 +219,15 @@ test("the Reasons column keeps a minimum width so rows stay short", () => {
   const css = readFileSync(require.resolve("../app/web/styles.css"), "utf8");
   assert.match(css, /#sifter-suggestions td:last-child \{\s*min-width:/);
 });
+
+test("bulk selection ticks only suggested moves, never tracks to keep", () => {
+  const actions = ["copy_to_playlist", "possible_outlier", "keep", "create_new_playlist"];
+  const boxes = actions.map((action) => ({ dataset: { trackUri: action }, checked: false }));
+  const context = {
+    sifterSuggestionsElement: { querySelectorAll: () => boxes },
+    sifterState: { suggestions: actions.map((action) => ({ trackUri: action, action, confidence: 98 })) },
+    toInteger: Number,
+  };
+  vm.runInNewContext(grab("function setSifterCheckboxes(") + "\nsetSifterCheckboxes((c) => c >= 80)", context);
+  assert.deepEqual(boxes.map((box) => box.checked), [true, true, false, false]);
+});

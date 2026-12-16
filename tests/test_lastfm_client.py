@@ -1,6 +1,10 @@
+from http.client import IncompleteRead
+
 import pytest
 
+import app.services.feature_store as feature_store
 import app.services.lastfm_client as lastfm_client
+import app.services.spotify_oauth as spotify_oauth
 from app.services.lastfm_client import (
     LastFmError,
     LastFmStats,
@@ -171,3 +175,36 @@ def test_untagged_track_falls_back_to_artist_tags_within_budget(monkeypatch):
     )
     assert [p["tags"] for p in tracks] == [[], []]
     assert ("Band", "") not in calls
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), IncompleteRead(b"")])
+@pytest.mark.parametrize(
+    "call, expected",
+    [
+        (lambda: lastfm_client._lastfm_request_json({}), lastfm_client.LastFmError),
+        (lambda: feature_store._musicbrainz_request_json("/x"), feature_store._MusicBrainzLookupError),
+        (
+            lambda: spotify_oauth.exchange_code_for_tokens(
+                token_url="https://example.test", client_id="c", code="c", redirect_uri="r", code_verifier="v"
+            ),
+            ValueError,
+        ),
+    ],
+)
+def test_a_reply_cut_off_mid_read_is_reported_as_unavailable(monkeypatch, error, call, expected):
+    class CutReply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            raise error
+
+    for module in (lastfm_client, feature_store, spotify_oauth):
+        monkeypatch.setattr(module, "urlopen", lambda *args, **kwargs: CutReply())
+    monkeypatch.setattr(feature_store, "_throttle_musicbrainz_requests", lambda: None)
+    monkeypatch.setenv("MUSICBRAINZ_USER_AGENT", "test")
+    with pytest.raises(expected, match="unavailable"):
+        call()

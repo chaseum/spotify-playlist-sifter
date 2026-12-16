@@ -4,7 +4,8 @@ import json
 import secrets
 import time
 from typing import Any
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -100,7 +101,7 @@ def exchange_code_for_tokens(
     except HTTPError as exc:
         error_body = exc.read().decode("utf-8", errors="replace")
         raise ValueError(f"Token exchange failed: {error_body}") from exc
-    except URLError as exc:
+    except (OSError, HTTPException) as exc:  # URLError, plus a timeout or cut connection mid-reply
         raise ValueError("Token exchange failed: Spotify token endpoint unavailable") from exc
 
     token_data = json.loads(body)

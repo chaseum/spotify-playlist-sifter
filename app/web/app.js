@@ -1595,14 +1595,18 @@ function isSelectableSuggestion(suggestion) {
 }
 
 function setSifterCheckboxes(shouldCheck) {
+  // Only suggested moves are ticked in bulk: for other rows, confidence is not about the target.
   const checkboxes = sifterSuggestionsElement
     ? sifterSuggestionsElement.querySelectorAll('input[data-role="sifter-copy"]')
     : [];
   const confidenceByUri = new Map(
-    sifterState.suggestions.map((suggestion) => [suggestion.trackUri, toInteger(suggestion.confidence, 0)]),
+    sifterState.suggestions
+      .filter(({ action }) => action === "copy_to_playlist" || action === "possible_outlier")
+      .map((suggestion) => [suggestion.trackUri, toInteger(suggestion.confidence, 0)]),
   );
   for (const checkbox of checkboxes) {
-    checkbox.checked = shouldCheck(confidenceByUri.get(checkbox.dataset.trackUri) || 0);
+    const confidence = confidenceByUri.get(checkbox.dataset.trackUri);
+    checkbox.checked = confidence !== undefined && shouldCheck(confidence);
   }
 }
 
@@ -1620,7 +1624,7 @@ function buildSifterToolbar(suggestions) {
   toolbar.appendChild(summary);
 
   const buttons = [
-    ["Select all", () => setSifterCheckboxes(() => true)],
+    ["Select all suggested", () => setSifterCheckboxes(() => true)],
     ["Select none", () => setSifterCheckboxes(() => false)],
     ["Select 80%+ confidence", () => setSifterCheckboxes((confidence) => confidence >= 80)],
   ];
