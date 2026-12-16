@@ -112,3 +112,20 @@ other fit >= 0.5 and own fit < 0.1, so it falls through to `copy_to_playlist`, w
 ticked in the review table (outlier rows do not). The "planted ending as copy" column does not
 show this, because the rows affected are mostly unplanted. The change needs those rows to stay
 unticked and out of the new-playlist suggestions, with a test for both.
+
+## Outlier rule tightened (Dec 16 2026)
+
+Remeasured on this base (related artists on, but the fixture and cache hold none, so the
+no-related fallback is what ran; same code path as before). Old rule on seeds 909/1010/1111:
+7.8% flagged, precision .18, recall .58 (matches the table above). Constants chosen on seeds
+1-12 (grid own 0.01-0.05 x other 0.5-0.8, nothing dominated): own < 0.02 and other >= 0.54 gives
+3.0% flagged, precision .39, recall .50 there (old: 7.6%, .19, .59). Fresh seeds 1212/1313/1414,
+run once, old -> new: flagged 7.7% -> 2.9%, precision .19 -> .41, recall .59 -> .49, wrong flags
+249 -> 69. The rule now is `OUTLIER_MAX_CURRENT_FIT = 0.02`, `OUTLIER_MIN_OTHER_FIT = 0.54`.
+Rows the old rule flagged and the new one does not (about 190 per seed, 8-14 of them planted)
+fall through to `copy_to_playlist`. In this (not-mixed, "does not belong") mode a pre-ticked
+copy would mean the app asserts the track also belongs elsewhere and adds it to another playlist
+on Apply, which the check never claims; so nothing starts ticked here, copies included, and the
+user ticks what they want. The mixed-playlist mode is unchanged (copies start ticked; its
+classifier output is identical before and after on the same inputs). Dropped rows are never
+`no_strong_fit`, so they stay out of new-playlist suggestions.

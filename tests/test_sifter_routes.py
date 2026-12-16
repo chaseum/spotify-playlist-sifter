@@ -175,7 +175,8 @@ def test_sift_preview_returns_suggestions_without_mutation(monkeypatch) -> None:
         suggestion["trackUri"]: suggestion for suggestion in payload["suggestions"]
     }
     jazzy = by_uri["spotify:track:jazz99"]
-    assert jazzy["action"] == "possible_outlier"  # fits Jazz Classics, not this rock mix
+    # Own fit .08 is above the outlier cut (0.02): a copy, which the UI leaves unticked here.
+    assert jazzy["action"] == "copy_to_playlist"  # fits Jazz Classics, not this rock mix
     assert jazzy["targetPlaylistId"] == "jazz"
     assert any(
         "Last.fm enrichment unavailable" in reason for reason in jazzy["reasons"]

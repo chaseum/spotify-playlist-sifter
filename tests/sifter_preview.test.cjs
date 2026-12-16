@@ -242,3 +242,48 @@ test("bulk selection ticks only suggested moves, never tracks to keep", () => {
   vm.runInNewContext(grab("function setSifterCheckboxes(") + "\nsetSifterCheckboxes((c) => c >= 80)", context);
   assert.deepEqual(boxes.map((box) => box.checked), [true, true, false, false]);
 });
+
+function renderedBoxes(sortOnly) {
+  const el = () => ({ children: [], dataset: {}, setAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); } });
+  const root = { ...el(), textContent: "" };
+  const suggestions = ["copy_to_playlist", "possible_outlier", "keep"].map((action) => ({
+    trackUri: action, action, trackName: action, confidence: 90, alternatives: [{ playlistId: "p", playlistName: "P", fit: 0.9 }],
+  }));
+  const context = {
+    sifterSuggestionsElement: root,
+    sifterState: { sortOnly, suggestions },
+    document: { createElement: el },
+    SIFTER_ACTION_LABELS: {},
+    buildSifterToolbar: () => el(),
+    isSelectableSuggestion: (s) => s.alternatives.length > 0,
+  };
+  vm.runInNewContext(grab("function renderSifterSuggestions(") + "\nrenderSifterSuggestions()", context);
+  const boxes = [];
+  const walk = (n) => { if (n.type === "checkbox") boxes.push(n); n.children?.forEach(walk); };
+  walk(root);
+  return Object.fromEntries(boxes.map((b) => [b.dataset.trackUri, b.checked]));
+}
+
+test("a mixed playlist starts copies ticked", () => {
+  assert.deepEqual(renderedBoxes(true), { copy_to_playlist: true, possible_outlier: false, keep: false });
+});
+
+test("the does-not-belong review starts nothing ticked, copies included", () => {
+  assert.deepEqual(renderedBoxes(false), { copy_to_playlist: false, possible_outlier: false, keep: false });
+});
+
+test("a preview remembers whether it was a mixed-playlist run", async () => {
+  const context = {
+    playlistItemsState: { selectedPlaylistId: "a" },
+    sifterState: { excludedPlaylistIds: new Set(), sourcePlaylistId: "" },
+    document: { getElementById: () => ({ checked: false }) },
+    sifterProgressElement: null, sifterApplyButton: null,
+    isPlaylistSelected: () => true, getSelectedPlaylistName: () => "A",
+    setSifterBusy() {}, setSifterStatus() {}, setSifterApplyStatus() {}, showElement() {}, hideElement() {},
+    renderSifterSuggestions() {}, renderSifterNewPlaylists() {}, isSelectableSuggestion: () => true,
+    apiSiftPreviewStream: async (_id, _cb, options) => { context.sent = options.sortOnly; return { suggestions: [{}] }; },
+  };
+  await vm.runInNewContext(grab("function resetSifterState(") + "\n" + grab("function siftCoverageNote(") + "\n" + grab("async function previewSiftSuggestions()") + "\npreviewSiftSuggestions()", context);
+  assert.equal(context.sent, false);
+  assert.equal(context.sifterState.sortOnly, false);
+});
