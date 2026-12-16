@@ -249,13 +249,12 @@ def _build_sift_preview(
                     raise
                 return None
             finally:
-                with count_lock:
+                with count_lock:  # held while reporting so progress never goes backwards
                     loaded_count += 1
-                    done = loaded_count
-                report(
-                    12 + 58 * done // len(comparison_playlists),
-                    f"Reading comparison playlists ({done}/{len(comparison_playlists)})",
-                )
+                    report(
+                        12 + 58 * loaded_count // len(comparison_playlists),
+                        f"Reading comparison playlists ({loaded_count}/{len(comparison_playlists)})",
+                    )
             return [p for p in (normalize_track(item) for item in items) if p]
 
         with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:

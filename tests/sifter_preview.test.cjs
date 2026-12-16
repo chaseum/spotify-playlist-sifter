@@ -187,3 +187,35 @@ test("switching source mid-run frees the controls and drops the late analysis", 
   await pending;
   assert.equal(rendered, 0);
 });
+
+test("a second Sift click while the items load does not start a second sift", async () => {
+  let sifts = 0;
+  const context = {
+    sifterState: { busy: false },
+    playlistItemsState: {},
+    getPlaylistId: p => p.id,
+    loadSelectedPlaylistItems: async p => { context.playlistItemsState.selectedPlaylistId = p.id; },
+    previewSiftSuggestions: async () => { context.sifterState.busy = true; sifts++; },
+  };
+  vm.runInNewContext(grab("async function siftPlaylist("), context);
+  await Promise.all([context.siftPlaylist({ id: "a" }), context.siftPlaylist({ id: "a" })]);
+  assert.equal(sifts, 1);
+});
+
+test("a stream cut mid-sift reports a readable message", async () => {
+  const context = {
+    TextDecoder,
+    fetch: async () => ({
+      ok: true,
+      body: { getReader: () => ({ read: () => Promise.reject(new TypeError("network error")) }) },
+    }),
+  };
+  vm.runInNewContext(grab("async function apiSiftPreviewStream("), context);
+  await assert.rejects(context.apiSiftPreviewStream("a", () => {}),
+    { message: "Sift preview ended unexpectedly" });
+});
+
+test("the Reasons column keeps a minimum width so rows stay short", () => {
+  const css = readFileSync(require.resolve("../app/web/styles.css"), "utf8");
+  assert.match(css, /#sifter-suggestions td:last-child \{\s*min-width:/);
+});
