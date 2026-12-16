@@ -6,7 +6,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, unquote
 from urllib.request import Request, urlopen
 
@@ -145,7 +146,7 @@ def _musicbrainz_request_json(path: str) -> dict[str, Any]:
             body = response.read().decode("utf-8")
     except HTTPError as exc:
         raise _MusicBrainzLookupError(status_code=exc.code, message="MusicBrainz request failed") from exc
-    except URLError as exc:
+    except (OSError, HTTPException) as exc:  # URLError, plus a timeout or cut connection mid-reply
         raise _MusicBrainzLookupError(status_code=None, message="MusicBrainz unavailable") from exc
 
     if not body:

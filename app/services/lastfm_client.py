@@ -1,7 +1,8 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -53,7 +54,7 @@ def _lastfm_request_json(params: dict[str, str]) -> dict:
             body = response.read().decode("utf-8")
     except HTTPError as exc:
         raise LastFmError(f"Last.fm request failed with status {exc.code}") from exc
-    except URLError as exc:
+    except (OSError, HTTPException) as exc:  # URLError, plus a timeout or cut connection mid-reply
         raise LastFmError("Last.fm unavailable") from exc
 
     try:
