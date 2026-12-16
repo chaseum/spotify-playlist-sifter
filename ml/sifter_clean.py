@@ -11,6 +11,7 @@ then see how many the flags recover. Nothing is written anywhere.
 """
 
 import json
+import math
 import random
 import sys
 import time
@@ -28,7 +29,7 @@ from app.services.playlist_classifier import (
 from app.services.playlist_model import membership_probabilities, playlist_coherence
 
 TUNE_SEEDS = tuple(range(1, 13))
-FINAL_SEEDS = (101, 202, 303)
+FINAL_SEEDS = (404, 505, 606, 707, 808)  # 101/202/303 were used once and are retired
 RATES = (0.01, 0.02, 0.03, 0.05, 0.1)
 PLANTED = 100
 NAMELESS = frozenset({"us!", "mixing and mashing"})  # no topic by decision, whatever the model says
@@ -59,12 +60,12 @@ def score_items(
     playlists: list[dict[str, Any]],
     excluded: frozenset[str] = frozenset(),
     group_by_artist: bool = True,
-    kind: str = "nowhere",
+    kind: str = "outside",
 ) -> list[dict[str, Any]]:
     """One item per (playlist, track) in a topical playlist; higher score = more of a misfit.
 
-    `diff`: best fit elsewhere minus fit here. `nowhere`: 1 - fit here (also catches tracks
-    that fit no playlist). Playlists with no topic, named in NAMELESS or `excluded` are never
+    `nowhere`: 1 - fit here. `diff`: best fit elsewhere minus fit here. `outside`: share of
+    the fit mass (here + playlists not holding the track) that lies outside the track's homes. Playlists with no topic, named in NAMELESS or `excluded` are never
     flagged and never a destination (they still teach the model).
     """
     tracks, homes, labels = _prepare(playlists)
@@ -96,40 +97,65 @@ def score_items(
             own = probs[row, column]
             elsewhere = [probs[row, c] for c in range(len(playlists)) if c not in homes[row]]
             best = max(elsewhere, default=0.0)
+            outside = sum(elsewhere)
+            score = {
+                "nowhere": 1.0 - own,
+                "diff": best - own,
+                # own fit against only the playlists that do not hold the track, so a
+                # track in several playlists is not diluted by its other homes
+                "outside": outside / (outside + own) if outside + own > 0 else 0.0,
+            }[kind]
             items.append(
                 {
                     "playlist": playlist["id"],
                     "uri": track["uri"],
-                    "score": best - own if kind == "diff" else 1.0 - own,
+                    "score": score,
+                    "homes": len(homes[row]),
                     "ranked": [playlists[c]["id"] for c in np.argsort(-probs[row]) if probs[row, c] > 0],
                 }
             )
     return items
 
 
-def baseline_items(playlists: list[dict[str, Any]], excluded: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
-    """Artist/genre overlap: share of a playlist's other tracks sharing each of the track's tokens."""
+def baseline_items(
+    playlists: list[dict[str, Any]], excluded: frozenset[str] = frozenset(), kind: str = "diff", idf: bool = False
+) -> list[dict[str, Any]]:
+    """Artist/genre overlap: weighted share of a playlist's other tracks sharing the track's tokens.
+
+    kind `diff`: best fit outside the track's homes minus own; `nowhere`: 1 - own.
+    idf: tokens count by log(tracks / tracks holding the token) instead of 1.
+    """
     keep = [p for p in playlists if p["id"] not in excluded and p["name"] not in NAMELESS]
-    counts = [Counter(t for tr in p["tracks"] for t in set(tr["tokens"]) if t.split(":")[0] in ("artist", "genre")) for p in keep]
+    kinds = ("artist", "genre")
+    counts = [Counter(t for tr in p["tracks"] for t in set(tr["tokens"]) if t.split(":")[0] in kinds) for p in keep]
     uris = [{t["uri"] for t in p["tracks"]} for p in keep]
+    overall = Counter()
+    for c in counts:
+        overall.update(c)
+    total = sum(len(p["tracks"]) for p in keep)
+    weight = (lambda t: math.log(total / overall[t])) if idf else (lambda t: 1.0)
     items = []
     for column, playlist in enumerate(keep):
         for track in playlist["tracks"]:
-            toks = [t for t in track["tokens"] if t.split(":")[0] in ("artist", "genre")]
-            if not toks:
+            toks = [t for t in track["tokens"] if t.split(":")[0] in kinds]
+            norm = sum(weight(t) for t in toks)
+            if not toks or norm <= 0:
                 continue
+            held = [c for c in range(len(keep)) if track["uri"] in uris[c]]
 
             def fit(c: int) -> float:
                 own = track["uri"] in uris[c]
                 n = len(keep[c]["tracks"]) - own
-                return sum(counts[c][t] - own for t in toks) / (len(toks) * n) if n > 0 else 0.0
+                return sum(weight(t) * (counts[c][t] - own) for t in toks) / (norm * n) if n > 0 else 0.0
 
             fits = [fit(c) for c in range(len(keep))]
+            best = max((f for c, f in enumerate(fits) if c not in held), default=0.0)
             items.append(
                 {
                     "playlist": playlist["id"],
                     "uri": track["uri"],
-                    "score": max(f for c, f in enumerate(fits) if c != column) - fits[column],
+                    "score": best - fits[column] if kind == "diff" else 1.0 - fits[column],
+                    "homes": len(held),
                     "ranked": [keep[c]["id"] for c in np.argsort(-np.array(fits)) if fits[c] > 0],
                 }
             )
@@ -137,21 +163,32 @@ def baseline_items(playlists: list[dict[str, Any]], excluded: frozenset[str] = f
 
 
 def plant(playlists: list[dict[str, Any]], seed: int, closed_ids: set[str], n: int = PLANTED):
-    """Move n random single-home tracks from A to a different topical B. Returns (playlists, {(B, uri): A})."""
+    """Replace n random memberships (A, track) by (B, track), B a topical playlist not holding it.
+
+    Tracks in several playlists can be picked: only the one membership moves. Returns
+    (playlists, {(B, uri): A}).
+    """
     rng = random.Random(seed)
-    homes = Counter(t["uri"] for p in playlists for t in p["tracks"])
     ids = [p["id"] for p in playlists if p["id"] not in closed_ids and len(p["tracks"]) >= NO_TOPIC_MIN_TRACKS]
-    pool = [(p["id"], t["uri"]) for p in playlists if p["id"] in ids for t in p["tracks"] if homes[t["uri"]] == 1]
-    moved = {}
-    for a, uri in rng.sample(pool, n):
-        moved[uri] = (a, rng.choice([i for i in ids if i != a]))
-    out = []
-    by_uri = {t["uri"]: t for p in playlists for t in p["tracks"]}
+    held: dict[str, set[str]] = {}
     for p in playlists:
-        tr = [t for t in p["tracks"] if t["uri"] not in moved]
-        tr += [by_uri[u] for u, (_, b) in moved.items() if b == p["id"]]
+        for t in p["tracks"]:
+            held.setdefault(t["uri"], set()).add(p["id"])
+    pool = [(p["id"], t["uri"]) for p in playlists if p["id"] in ids for t in p["tracks"]]
+    moves: dict[str, tuple[str, str]] = {}
+    for a, uri in rng.sample(pool, len(pool)):
+        if len(moves) == n:
+            break
+        targets = [i for i in ids if i not in held[uri]]
+        if uri not in moves and targets:
+            moves[uri] = (a, rng.choice(targets))
+    by_uri = {t["uri"]: t for p in playlists for t in p["tracks"]}
+    out = []
+    for p in playlists:
+        tr = [t for t in p["tracks"] if moves.get(t["uri"], (None,))[0] != p["id"]]
+        tr += [by_uri[u] for u, (_, b) in moves.items() if b == p["id"]]
         out.append({**p, "tracks": tr})
-    return out, {(b, u): a for u, (a, b) in moved.items()}
+    return out, {(b, u): a for u, (a, b) in moves.items()}
 
 
 def measure(items: list[dict[str, Any]], truth: dict[tuple[str, str], str]) -> dict[str, float]:
@@ -174,7 +211,7 @@ def measure(items: list[dict[str, Any]], truth: dict[tuple[str, str], str]) -> d
     return out
 
 
-def evaluate(playlists, seeds, **options) -> dict[str, Any]:
+def evaluate(playlists, seeds, baseline=None, **options) -> dict[str, Any]:
     """Per-seed metrics for the model (`options` go to score_items) and the baseline."""
     result: dict[str, list] = {"model": [], "baseline": [], "seconds": []}
     for seed in seeds:
@@ -183,7 +220,7 @@ def evaluate(playlists, seeds, **options) -> dict[str, Any]:
         start = time.time()
         result["model"].append(measure(score_items(planted, **options), truth))
         result["seconds"].append(time.time() - start)
-        result["baseline"].append(measure(baseline_items(planted), truth))
+        result["baseline"].append(measure(baseline_items(planted, **(baseline or {})), truth))
     return result
 
 
@@ -211,5 +248,5 @@ def load(path: str, recco_cache: bool = False) -> list[dict[str, Any]]:
 if __name__ == "__main__":
     args = sys.argv[1:]
     seeds = tuple(int(s) for s in args[args.index("--seeds") + 1].split(",")) if "--seeds" in args else FINAL_SEEDS
-    runs = evaluate(load(args[0], "--recco-cache" in args), seeds)
+    runs = evaluate(load(args[0], "--recco-cache" in args), seeds, baseline={"kind": "nowhere"})
     print(json.dumps({k: (summarize(v) if k != "seconds" else v) for k, v in runs.items()}, indent=1))
