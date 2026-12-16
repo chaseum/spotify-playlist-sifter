@@ -231,6 +231,11 @@ test("the Reasons column keeps a minimum width so rows stay short", () => {
   assert.match(css, /#sifter-suggestions td:last-child \{\s*min-width:/);
 });
 
+test("the Track column keeps a minimum width so names do not wrap one word per line", () => {
+  const css = readFileSync(require.resolve("../app/web/styles.css"), "utf8");
+  assert.match(css, /#sifter-suggestions td:nth-child\(2\) \{\s*min-width:/);
+});
+
 test("bulk selection ticks only suggested moves, never tracks to keep", () => {
   const actions = ["copy_to_playlist", "possible_outlier", "keep", "create_new_playlist"];
   const boxes = actions.map((action) => ({ dataset: { trackUri: action }, checked: false }));
