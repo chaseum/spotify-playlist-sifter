@@ -69,3 +69,12 @@ def test_audio_tree_blend_stays_a_distribution_and_sorts_by_sound() -> None:
 
     assert np.allclose(probabilities.sum(axis=1), 1.0)
     assert probabilities[0, 0] > 0.7 and probabilities[1, 1] > 0.7
+
+
+def test_with_related_links_artists_and_leaves_empty_rows_empty() -> None:
+    from app.services.playlist_model import with_related
+
+    a, b = with_related([{"artist:a": 3.0}, {}], {"a": ["b"]})
+
+    assert a == {"artist:a": 3.0, "rel:a": 1.0, "rel:b": 0.5}
+    assert b == {}
