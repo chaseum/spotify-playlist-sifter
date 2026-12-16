@@ -1912,6 +1912,13 @@ async function applySifterSuggestions() {
     setSifterApplyStatus(parts.join(" "));
     hideElement(sifterApplyButton); // a second click would add every track again
   } catch (error) {
+    // The server may have created a playlist before the reply was lost.
+    if (payload.newPlaylists.length > 0) {
+      allPlaylistsCache = null;
+      if (playlistState.loading) {
+        void searchPlaylists();
+      }
+    }
     const reason = error && typeof error.message === "string" && error.message ? error.message : "Apply failed.";
     setSifterApplyStatus(`${reason} Some tracks may already be copied. Check your playlists before running Sift again.`);
     hideElement(sifterApplyButton); // a retry could add the same tracks twice
