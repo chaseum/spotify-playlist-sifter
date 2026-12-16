@@ -8,12 +8,15 @@ const grab = (head) => {
   return app.slice(start, app.indexOf("\n}", start) + 2);
 };
 
-async function preview(selectedAfter) {
+async function preview(selectedAfter, reset = false) {
   const context = {
     playlistItemsState: { selectedPlaylistId: "a" },
     sifterState: { excludedPlaylistIds: new Set(), sourcePlaylistId: "" },
     document: { getElementById: () => null },
     sifterProgressElement: null,
+    sifterAnalysisElement: null,
+    sifterSuggestionsElement: null,
+    sifterNewPlaylistsElement: null,
     sifterApplyButton: null,
     isPlaylistSelected: () => true,
     getSelectedPlaylistName: () => "A",
@@ -26,11 +29,12 @@ async function preview(selectedAfter) {
     renderSifterNewPlaylists: () => {},
     isSelectableSuggestion: () => true,
     apiSiftPreviewStream: async () => {
+      if (reset) context.resetSifterState();
       context.playlistItemsState.selectedPlaylistId = selectedAfter;
       return { suggestions: [{}] };
     },
   };
-  await vm.runInNewContext(grab("async function previewSiftSuggestions()") + "\npreviewSiftSuggestions()", context);
+  await vm.runInNewContext(grab("function resetSifterState(") + "\n" + grab("async function previewSiftSuggestions()") + "\npreviewSiftSuggestions()", context);
   return context.sifterState.sourcePlaylistId;
 }
 
@@ -38,8 +42,12 @@ test("a preview is dropped when another playlist was picked while it loaded", as
   assert.equal(await preview("b"), "");
 });
 
-test("a preview keeps its source when the selection is unchanged or empty", async () => {
-  assert.equal(await preview(""), "a");
+test("a reset discards pending previews even when the same playlist is reselected", async () => {
+  assert.equal(await preview("", true), "");
+  assert.equal(await preview("a", true), "");
+});
+
+test("a preview keeps its source when the selection is unchanged", async () => {
   assert.equal(await preview("a"), "a");
 });
 
