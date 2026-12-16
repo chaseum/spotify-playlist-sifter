@@ -28,3 +28,8 @@ h1 {
 #sifter-suggestions td:last-child {
   min-width: 240px;
 }
+
+/* Same for Track: otherwise it shrinks to a word per line next to the Reasons floor. */
+#sifter-suggestions td:nth-child(2) {
+  min-width: 180px;
+}
