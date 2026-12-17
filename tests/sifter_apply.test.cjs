@@ -191,3 +191,26 @@ test("a sign-out before any copy says nothing was copied", async () => {
     "Your Spotify sign-in ended. Nothing was copied. Sign in again, then run Sift again. It skips tracks a playlist already has.",
   );
 });
+
+test("a retry passes back the playlist a failed try created, and the exclusions go along", async () => {
+  const start = app.indexOf("function collectSifterApplyPayload()");
+  const collect = app.slice(start, app.indexOf("\n}", start) + 2);
+  let sent;
+  const sifterState = { excludedPlaylistIds: new Set(["x"]), sourcePlaylistId: "s", suggestions: [], newPlaylistSuggestions: [{ suggestedName: "mix", trackUris: ["u"] }] };
+  const row = { checked: true, dataset: { newPlaylistIndex: "0" } };
+  await run({
+    sifterState,
+    collectSifterApplyPayload: () => ({ copies: [], newPlaylists: [{ name: "mix" }] }),
+    apiSiftApply: async () => ({ copied: [], createdPlaylists: [{ name: "mix", playlistId: "p1" }], errors: [{ name: "mix", message: "boom" }] }),
+  });
+  assert.equal(sifterState.failedNewPlaylistIds.get("mix"), "p1");
+  const context = {
+    sifterState,
+    sifterSuggestionsElement: { querySelectorAll: () => [] },
+    sifterNewPlaylistsElement: { querySelectorAll: () => [row] },
+    toInteger: Number,
+  };
+  sent = vm.runInNewContext(collect + "\ncollectSifterApplyPayload()", context);
+  assert.equal(sent.newPlaylists[0].existingPlaylistId, "p1");
+  assert.deepEqual(sent.excludedPlaylistIds, ["x"]);
+});

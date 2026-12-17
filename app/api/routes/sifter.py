@@ -1,6 +1,7 @@
 import json
 import queue
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -63,12 +64,21 @@ class SiftNewPlaylist(BaseModel):
     name: str
     trackUris: list[str]
     public: bool = False
+    existingPlaylistId: str | None = None  # made by a failed first try: fill it, do not create another
 
 
 class SiftApplyRequest(BaseModel):
     sourcePlaylistId: str
     copies: list[SiftCopyItem] = Field(default_factory=list)
     newPlaylists: list[SiftNewPlaylist] = Field(default_factory=list)
+    excludedPlaylistIds: list[str] = Field(default_factory=list)
+
+
+# ponytail: per-process memory, so it covers one worker only; use a shared store if the app scales out.
+APPLY_REPLAY_SECONDS = 60
+_apply_lock = threading.Lock()
+_apply_in_flight: set[str] = set()
+_apply_done: dict[str, tuple[float, dict]] = {}
 
 
 def _require_session_id(request: Request) -> str:
@@ -480,6 +490,29 @@ def _add_in_chunks(
 def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     """Apply reviewed suggestions. Copies tracks only; never removes from the source."""
     session_id = _require_session_id(request)
+    # The same request twice (two tabs, double submit) must not copy twice.
+    key = f"{session_id}:{payload.model_dump_json()}"
+    with _apply_lock:
+        now = time.monotonic()
+        for old in [k for k, (at, _) in _apply_done.items() if now - at > APPLY_REPLAY_SECONDS]:
+            del _apply_done[old]
+        if key in _apply_done:
+            return _apply_done[key][1]
+        if key in _apply_in_flight:
+            raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
+        _apply_in_flight.add(key)
+    try:
+        result = _sift_apply(session_id, payload)
+    finally:
+        with _apply_lock:
+            _apply_in_flight.discard(key)
+    if not result["errors"]:  # a failed run may be retried
+        with _apply_lock:
+            _apply_done[key] = (time.monotonic(), result)
+    return result
+
+
+def _sift_apply(session_id: str, payload: SiftApplyRequest) -> dict:
     source_playlist_id = payload.sourcePlaylistId.strip()
     if not source_playlist_id:
         raise HTTPException(status_code=422, detail="sourcePlaylistId is required")
@@ -489,6 +522,7 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     errors: list[dict] = []
     signed_out = False  # sign-in ended partway: stop writing and report what was done
 
+    excluded_ids = set(payload.excludedPlaylistIds)
     uris_by_target: dict[str, list[str]] = {}
     for copy_item in payload.copies:
         target_id = copy_item.targetPlaylistId.strip()
@@ -502,6 +536,15 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
                     "message": "Cannot copy a track to its source playlist",
                 }
             )
+            continue
+        if target_id in excluded_ids:
+            if not any(e.get("targetPlaylistId") == target_id for e in errors):
+                errors.append(
+                    {
+                        "targetPlaylistId": target_id,
+                        "message": "This playlist is excluded, so nothing was copied to it",
+                    }
+                )
             continue
         uris_by_target.setdefault(target_id, []).append(track_uri)
 
@@ -543,11 +586,15 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
             )
             continue
         try:
-            created = create_my_playlist_for_session(
-                session_id=session_id,
-                name=name,
-                description="Created by playlist sifter",
-                public=new_playlist.public,
+            created = (
+                {"id": new_playlist.existingPlaylistId.strip()}
+                if new_playlist.existingPlaylistId and new_playlist.existingPlaylistId.strip()
+                else create_my_playlist_for_session(
+                    session_id=session_id,
+                    name=name,
+                    description="Created by playlist sifter",
+                    public=new_playlist.public,
+                )
             )
             created_id = created.get("id")
             if not isinstance(created_id, str) or not created_id:

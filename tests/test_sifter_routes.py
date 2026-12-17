@@ -846,3 +846,70 @@ def test_sift_apply_sign_out_when_creating_a_playlist_reports_earlier_copies(mon
     payload = response.json()
     assert response.status_code == 200 and payload["signedOut"] is True
     assert payload["copied"][0]["addedTrackCount"] == 1
+
+
+def test_sift_apply_skips_excluded_destinations(monkeypatch) -> None:
+    _, sent = _spy_spotify(monkeypatch)
+    body = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src-excl",
+            "excludedPlaylistIds": ["blocked"],
+            "copies": [
+                {"trackUri": "spotify:track:1", "targetPlaylistId": "blocked"},
+                {"trackUri": "spotify:track:2", "targetPlaylistId": "ok"},
+            ],
+        },
+    ).json()
+    assert sent == [["spotify:track:2"]]
+    assert [c["targetPlaylistId"] for c in body["copied"]] == ["ok"]
+    assert "excluded" in body["errors"][0]["message"]
+
+
+def test_sift_apply_same_request_twice_copies_once(monkeypatch) -> None:
+    _, sent = _spy_spotify(monkeypatch)
+    request = {
+        "sourcePlaylistId": "src-twice",
+        "copies": [{"trackUri": "spotify:track:9", "targetPlaylistId": "t-twice"}],
+    }
+    first = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=request).json()
+    second = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=request).json()
+    assert sent == [["spotify:track:9"]]
+    assert second == first
+
+
+def test_sift_apply_refuses_while_the_same_request_is_running(monkeypatch) -> None:
+    request = {
+        "sourcePlaylistId": "src-race",
+        "copies": [{"trackUri": "spotify:track:8", "targetPlaylistId": "t-race"}],
+    }
+    sent: list[list[str]] = []
+
+    def fake_add(session_id, playlist_id, uris):
+        sent.append(uris)
+        if len(sent) == 1:  # the same request arrives while this one is still writing
+            racing = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=request)
+            assert racing.status_code == 409
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    assert client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=request).status_code == 200
+    assert len(sent) == 1
+
+
+def test_sift_apply_retry_fills_the_playlist_the_failed_try_made(monkeypatch) -> None:
+    created, sent = _spy_spotify(monkeypatch)
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src-retry",
+            "newPlaylists": [
+                {"name": "mix", "trackUris": ["spotify:track:5"], "existingPlaylistId": "left-behind"}
+            ],
+        },
+    ).json()
+    assert created == []
+    assert sent == [["spotify:track:5"]]
+    assert response["createdPlaylists"][0]["playlistId"] == "left-behind"

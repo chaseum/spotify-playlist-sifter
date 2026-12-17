@@ -1968,6 +1968,8 @@ function collectSifterApplyPayload() {
         name: suggestion.suggestedName,
         trackUris,
         public: false,
+        // A first try that failed left this playlist behind: fill it, do not make another.
+        existingPlaylistId: sifterState.failedNewPlaylistIds?.get(suggestion.suggestedName),
       });
     }
   }
@@ -1976,6 +1978,7 @@ function collectSifterApplyPayload() {
     sourcePlaylistId: sifterState.sourcePlaylistId,
     copies,
     newPlaylists,
+    excludedPlaylistIds: [...sifterState.excludedPlaylistIds],
   };
 }
 
@@ -2002,6 +2005,12 @@ async function applySifterSuggestions() {
       0,
     );
     const createdCount = created.length;
+    const errored = new Set((Array.isArray(result.errors) ? result.errors : []).map((e) => e.name));
+    sifterState.failedNewPlaylistIds ??= new Map(); // kept across Sift runs so a retry reuses it
+    for (const entry of created) {
+      if (errored.has(entry.name)) sifterState.failedNewPlaylistIds.set(entry.name, entry.playlistId);
+      else sifterState.failedNewPlaylistIds.delete(entry.name);
+    }
     const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
     const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
     const parts = [`Copied ${plural(copiedCount, "track")}.`];
