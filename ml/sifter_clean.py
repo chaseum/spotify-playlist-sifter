@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from app.services.playlist_classifier import (
+from app.services.playlist_classifier import ( NO_TOPIC_NAMES,
     IDENTITY_PREFIXES,
     NO_TOPIC_MAX_COHERENCE,
     NO_TOPIC_MIN_TRACKS,
@@ -32,7 +32,7 @@ TUNE_SEEDS = tuple(range(1, 13))
 FINAL_SEEDS = (404, 505, 606, 707, 808)  # 101/202/303 were used once and are retired
 RATES = (0.01, 0.02, 0.03, 0.05, 0.1)
 PLANTED = 100
-NAMELESS = frozenset({"us!", "mixing and mashing"})  # no topic by decision, whatever the model says
+NAMELESS = NO_TOPIC_NAMES
 
 
 def _artist(tokens: dict[str, float], uri: str) -> str:
