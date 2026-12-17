@@ -1627,6 +1627,7 @@ function setSifterCheckboxes(shouldCheck) {
   const checkboxes = sifterSuggestionsElement
     ? sifterSuggestionsElement.querySelectorAll('input[data-role="sifter-copy"]')
     : [];
+  let ticked = 0;
   const confidenceByUri = new Map(
     sifterState.suggestions
       .filter(({ action }) => action === "copy_to_playlist" || action === "possible_outlier")
@@ -1635,7 +1636,9 @@ function setSifterCheckboxes(shouldCheck) {
   for (const checkbox of checkboxes) {
     const confidence = confidenceByUri.get(checkbox.dataset.trackUri);
     checkbox.checked = confidence !== undefined && shouldCheck(confidence);
+    ticked += checkbox.checked;
   }
+  return ticked;
 }
 
 function buildSifterToolbar(suggestions) {
@@ -1654,7 +1657,10 @@ function buildSifterToolbar(suggestions) {
   const buttons = [
     ["Select all suggested", () => setSifterCheckboxes(() => true)],
     ["Select none", () => setSifterCheckboxes(() => false)],
-    ["Select 80%+ confidence", () => setSifterCheckboxes((confidence) => confidence >= 80)],
+    ["Select 80%+ confidence", () => {
+      const ticked = setSifterCheckboxes((confidence) => confidence >= 80);
+      setSifterApplyStatus(ticked ? "" : "No suggestions reach 80% confidence.");
+    }],
   ];
   for (const [label, handler] of buttons) {
     const button = document.createElement("button");
