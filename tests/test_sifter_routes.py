@@ -698,3 +698,77 @@ def test_sift_apply_leaves_local_files_out_and_says_so(monkeypatch) -> None:
     assert payload["errors"][0]["message"] == (
         "1 local file was not copied. Spotify cannot add local files."
     )
+
+
+def _spy_spotify(monkeypatch):
+    created: list[str] = []
+    sent: list[list[str]] = []
+
+    def fake_create(session_id, name, description, public):
+        created.append(name)
+        return {"id": "new-1"}
+
+    def fake_add(session_id, playlist_id, uris):
+        sent.append(uris)
+        return {"snapshot_id": "snap"}
+
+    monkeypatch.setattr(sifter_route, "create_my_playlist_for_session", fake_create)
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    return created, sent
+
+
+def _apply_new(uris):
+    return client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={"sourcePlaylistId": "src", "newPlaylists": [{"name": "mix", "trackUris": uris}]},
+    ).json()
+
+
+def test_sift_apply_all_local_new_playlist_creates_nothing(monkeypatch) -> None:
+    created, sent = _spy_spotify(monkeypatch)
+
+    payload = _apply_new(["spotify:local:A:B:C:1", "spotify:local:A:B:D:2"])
+
+    assert created == [] and sent == []
+    assert payload["createdPlaylists"] == []
+    assert payload["errors"] == [
+        {
+            "name": "mix",
+            "message": "No playlist was created. 2 local files were left out, and Spotify cannot add local files.",
+        }
+    ]
+
+
+def test_sift_apply_mixed_local_new_playlist_still_created(monkeypatch) -> None:
+    created, sent = _spy_spotify(monkeypatch)
+
+    payload = _apply_new(["spotify:track:a", "spotify:local:A:B:C:1"])
+
+    assert created == ["mix"] and sent == [["spotify:track:a"]]
+    assert payload["createdPlaylists"][0]["addedTrackCount"] == 1
+    assert payload["errors"][0]["message"] == "1 local file was not copied. Spotify cannot add local files."
+
+
+def test_sift_apply_refresh_outage_keeps_counts_of_copied_tracks(monkeypatch) -> None:
+    def fake_add(session_id, playlist_id, uris):
+        if uris[0] != "spotify:track:0":
+            raise SpotifyClientError(status_code=502, message="Spotify token endpoint unavailable")
+        return {"snapshot_id": "snap"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    uris = [f"spotify:track:{i}" for i in range(150)]
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [{"trackUri": u, "targetPlaylistId": "t"} for u in uris],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["copied"][0]["addedTrackCount"] == 100
+    assert "Copied 100 of 150 tracks." in payload["errors"][0]["message"]
