@@ -114,3 +114,26 @@ test("tracks put into a new playlist are counted, and one error is not plural", 
     "Copied 102 tracks. Created 1 new playlist. 1 error (first: Spotify is temporarily unavailable. Copied 100 of 250 tracks).",
   );
 });
+
+test("a sign-out partway says what was copied and where, and asks to sign in again", async () => {
+  let status;
+  let hidden = 0;
+  await run({
+    apiSiftApply: async () => ({
+      copied: [{ targetPlaylistId: "a", addedTrackCount: 100 }],
+      createdPlaylists: [{ name: "Fresh", addedTrackCount: 2 }],
+      errors: [{ message: "Not authorized. Copied 100 of 150 tracks." }],
+      signedOut: true,
+    }),
+    sifterState: { excludedPlaylistIds: new Set(), suggestions: [{ targetPlaylistId: "a", targetPlaylistName: "Rock" }] },
+    toInteger: (value, fallback) => (Number.isFinite(value) ? value : fallback),
+    setSifterApplyStatus: message => { status = message; },
+    hideElement: () => { hidden++; },
+  });
+  assert.equal(
+    status,
+    "Your Spotify sign-in ended. Copied 102 tracks to Rock (100), Fresh (2). The rest were not copied. " +
+      "Sign in again, then run Sift again. It skips tracks a playlist already has.",
+  );
+  assert.equal(hidden, 1);
+});

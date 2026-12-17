@@ -1984,6 +1984,26 @@ async function applySifterSuggestions() {
       const firstMessage = firstError && firstError.message ? String(firstError.message).replace(/\.$/, "") : "unknown";
       parts.push(`${plural(errorCount, "error")} (first: ${firstMessage}).`);
     }
+    if (result.signedOut) {
+      // Say where the tracks went; the failed batch was refused, so the rest were not copied.
+      const names = new Map();
+      for (const s of sifterState.suggestions || []) {
+        for (const alt of s.alternatives || []) names.set(alt.playlistId, alt.playlistName);
+        names.set(s.targetPlaylistId, s.targetPlaylistName);
+      }
+      const where = [
+        ...(Array.isArray(result.copied) ? result.copied : []).map((entry) => ({
+          name: names.get(entry.targetPlaylistId) || "a playlist",
+          count: entry.addedTrackCount,
+        })),
+        ...created.map((entry) => ({ name: entry.name, count: entry.addedTrackCount })),
+      ].map(({ name, count }) => `${name} (${toInteger(count, 0)})`);
+      parts.length = 0;
+      parts.push(
+        `Your Spotify sign-in ended. Copied ${plural(copiedCount, "track")}${where.length ? ` to ${where.join(", ")}` : ""}. The rest were not copied.`,
+        "Sign in again, then run Sift again. It skips tracks a playlist already has.",
+      );
+    }
     setSifterApplyStatus(parts.join(" "));
     hideElement(sifterApplyButton); // a second click would add every track again
   } catch (error) {
