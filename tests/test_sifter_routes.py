@@ -364,7 +364,10 @@ def test_sift_apply_reports_per_target_errors(monkeypatch) -> None:
         {"targetPlaylistId": "healthy", "addedTrackCount": 1, "snapshotIds": ["snap-1"]}
     ]
     assert payload["errors"] == [
-        {"targetPlaylistId": "broken", "message": "Playlist not found"}
+        {
+            "targetPlaylistId": "broken",
+            "message": "Playlist not found. 0 of 1 tracks were copied. The other 1 were not.",
+        }
     ]
 
 
@@ -640,3 +643,28 @@ def test_sift_preview_reads_the_whole_source_but_caps_comparisons(monkeypatch) -
 
     assert response.status_code == 200
     assert caps == {"src": None, "o": "default"}
+
+
+def test_sift_apply_error_says_how_many_tracks_were_not_copied(monkeypatch) -> None:
+    def fake_add_items(session_id, playlist_id, uris):
+        if uris[0] != "spotify:track:0":
+            raise SpotifyClientError(status_code=500, message="Spotify failed")
+        return {"snapshot_id": "snap-1"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add_items)
+    uris = [f"spotify:track:{index}" for index in range(250)]
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [{"trackUri": u, "targetPlaylistId": "t"} for u in uris],
+        },
+    )
+
+    payload = response.json()
+    assert payload["copied"][0]["addedTrackCount"] == 100
+    assert payload["errors"][0]["message"] == (
+        "Spotify failed. 100 of 250 tracks were copied. The other 150 were not."
+    )
