@@ -33,3 +33,15 @@ h1 {
 #sifter-suggestions td:nth-child(2) {
   min-width: 180px;
 }
+
+/* Phone: tick boxes and destination menus big enough to hit with a thumb. */
+@media (max-width: 480px) {
+  #sifter-suggestions input[type="checkbox"] {
+    width: 28px;
+    height: 28px;
+  }
+
+  #sifter-suggestions select {
+    min-height: 40px;
+  }
+}
