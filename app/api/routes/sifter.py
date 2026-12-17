@@ -21,7 +21,7 @@ from app.services.playlist_analysis import (
     normalize_track,
     track_tokens,
 )
-from app.services.playlist_items_cache import get_items, put_items
+from app.services.playlist_items_cache import clears, get_items, put_items
 from app.services.playlist_classifier import PlaylistTracks, classify_playlist
 from app.services.spotify_client import (
     SpotifyClientError,
@@ -224,11 +224,12 @@ def _comparison_items(session_id: str, playlist: dict) -> list[dict]:
     cached = get_items(session_id, playlist_id, snapshot_id)
     if cached is not None:
         return cached
+    clears_at_start = clears()
     items = fetch_all_playlist_items(session_id, playlist_id)
     # Cache only a read that is provably whole: as many items as the list said (up to the cap).
     total = _listed_total(playlist)
     if total is not None and len(items) == min(total, MAX_ITEMS_PER_PLAYLIST):
-        put_items(session_id, playlist_id, snapshot_id, items)
+        put_items(session_id, playlist_id, snapshot_id, items, clears_at_start)
     return items
 
 
