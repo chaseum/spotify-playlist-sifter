@@ -374,14 +374,15 @@ def classify_playlist(
     no_topic = (
         playlist_coherence(probabilities, labels, NO_TOPIC_MIN_TRACKS) < NO_TOPIC_MAX_COHERENCE
     ) & (labels.sum(axis=0) >= NO_TOPIC_MIN_TRACKS)
-    # Excluded playlists still teach the model, but are never suggested as a target.
-    closed = no_topic | np.array(
-        [playlist.playlist_id in excluded_playlist_ids for playlist in playlists]
-    )
-    closed[0] = no_topic[0]
-    probabilities[:, closed] = 0.0
+    probabilities[:, no_topic] = 0.0
     totals = probabilities.sum(axis=1, keepdims=True)
     probabilities = probabilities / np.where(totals > 0, totals, 1.0)
+    # Excluded playlists still teach the model, but are never suggested as a target. Zeroed
+    # after the rows are normalized, so their share is not handed to the other playlists.
+    excluded = np.array([playlist.playlist_id in excluded_playlist_ids for playlist in playlists])
+    excluded[0] = False
+    probabilities[:, excluded] = 0.0
+    closed = no_topic | excluded
 
     # Centroids only explain a suggestion (shared artists/genres); the model scores it.
     centroids = [
