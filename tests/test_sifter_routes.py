@@ -366,7 +366,7 @@ def test_sift_apply_reports_per_target_errors(monkeypatch) -> None:
     assert payload["errors"] == [
         {
             "targetPlaylistId": "broken",
-            "message": "Playlist not found. 0 of 1 tracks were copied. The other 1 were not.",
+            "message": "Playlist not found. Copied 0 of 1 tracks.",
         }
     ]
 
@@ -666,7 +666,8 @@ def test_sift_apply_error_says_how_many_tracks_were_not_copied(monkeypatch) -> N
     payload = response.json()
     assert payload["copied"][0]["addedTrackCount"] == 100
     assert payload["errors"][0]["message"] == (
-        "Spotify failed. 100 of 250 tracks were copied. The other 150 were not."
+        "Spotify failed. Copied 100 of 250 tracks. "
+        "Some of the others may have been added too, so check the playlist before trying again."
     )
 
 
