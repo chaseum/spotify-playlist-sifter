@@ -1518,6 +1518,12 @@ function siftCoverageNote(comparison) {
         "Tick \"don't sift into\" on playlists you do not need, then Sift again.",
     );
   }
+  if (comparison && comparison.excludedNotRead > 0) {
+    notes.push(
+      `${comparison.excludedNotRead} excluded playlist${comparison.excludedNotRead === 1 ? " was" : "s were"} not read, ` +
+        "so songs that fit only those may still be offered as a new playlist.",
+    );
+  }
   if (comparison && comparison.listTruncated) {
     notes.push("Your playlist list was cut off, so some playlists were not considered.");
   }

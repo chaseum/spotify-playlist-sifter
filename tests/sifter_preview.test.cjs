@@ -49,6 +49,13 @@ test("the Sift status names playlists left out by the limit", () => {
   assert.equal(vm.runInNewContext(grab("function siftCoverageNote(") + "\nsiftCoverageNote({ playlistsCompared: 3, playlistsSkipped: [] })", {}), "");
 });
 
+test("the Sift status says when excluded playlists were not read", () => {
+  const note = (n) => vm.runInNewContext(grab("function siftCoverageNote(") + "\nsiftCoverageNote({ playlistsCompared: 3, playlistsSkipped: [], excludedNotRead: " + n + " })", {});
+  assert.match(note(3), /3 excluded playlists were not read.*new playlist/);
+  assert.match(note(1), /1 excluded playlist was not read/);
+  assert.equal(note(0), "");
+});
+
 test("a preview is dropped when another playlist was picked while it loaded", async () => {
   assert.equal(await preview("b"), "");
 });

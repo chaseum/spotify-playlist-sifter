@@ -32,6 +32,9 @@ from app.services.spotify_client import (
 SESSION_COOKIE_NAME = "spotify_session_id"
 ADD_ITEMS_CHUNK_SIZE = 100
 FETCH_WORKERS = 4
+# Excluded playlists only teach the model, but they let a song say "fits a playlist you excluded"
+# instead of being offered as a new playlist. Read this many past the cap; the rest stay unread.
+EXCLUDED_READS_BEYOND_CAP = 10
 UNREADABLE_SOURCE_MESSAGE = (
     "Spotify only lets apps read playlists you own or collaborate on. "
     "In Spotify, add these tracks to a new playlist of your own, then sift that one."
@@ -228,13 +231,17 @@ def _build_sift_preview(
             and playlist["id"]
             and playlist["id"] != playlist_id
         ]
-        # Playlists that can be suggested take the slots first; excluded ones only teach the model,
-        # so they fill what is left and never raise the cost above the cap.
+        # Playlists that can be suggested take the slots first; excluded ones fill what is left,
+        # and a few are always read so songs that fit them are not offered as a new playlist.
         excluded_ids = set(payload.excludedPlaylistIds)
         open_playlists = [p for p in candidates if p["id"] not in excluded_ids]
         skipped = open_playlists[payload.maxComparisonPlaylists :]
         excluded = [p for p in candidates if p["id"] in excluded_ids]
-        comparison_playlists = (open_playlists + excluded)[: payload.maxComparisonPlaylists]
+        open_read = open_playlists[: payload.maxComparisonPlaylists]
+        excluded_reads = max(
+            payload.maxComparisonPlaylists - len(open_read), EXCLUDED_READS_BEYOND_CAP
+        )
+        comparison_playlists = open_read + excluded[:excluded_reads]
 
         report(8, "Reading the selected playlist")
         try:
@@ -346,6 +353,7 @@ def _build_sift_preview(
             for p in comparison_playlists
             if p["id"] not in comparison_profiles and p["id"] not in excluded_ids
         ],
+        "excludedNotRead": len(excluded) - len(excluded[:excluded_reads]),
         "listTruncated": len(listed) >= ALL_PLAYLISTS_LIMIT,
     }
     if payload.includeLastFm and not stats.enabled:
