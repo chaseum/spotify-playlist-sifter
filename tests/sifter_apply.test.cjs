@@ -91,7 +91,9 @@ test("Select 80%+ says so when no row reaches 80%", () => {
   made[made.length - 1].click();
   assert.match(status, /No suggestions reach 80%/);
   assert.deepEqual(boxes.map(b => b.checked), [false, false]);
-  sifterTick: { context.sifterState.suggestions[0].confidence = 85; made[made.length - 1].click(); }
-  assert.equal(status, "");
+  context.sifterState.suggestions[0].confidence = 85;
+  status = "Copied 3 tracks.";
+  made[made.length - 1].click();
+  assert.equal(status, "Copied 3 tracks.");
   assert.deepEqual(boxes.map(b => b.checked), [true, false]);
 });
