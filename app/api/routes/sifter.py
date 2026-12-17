@@ -353,7 +353,7 @@ def _build_sift_preview(
             for p in comparison_playlists
             if p["id"] not in comparison_profiles and p["id"] not in excluded_ids
         ],
-        "excludedNotRead": len(excluded) - len(excluded[:excluded_reads]),
+        "excludedNotRead": sum(p["id"] not in comparison_profiles for p in excluded),
         "listTruncated": len(listed) >= ALL_PLAYLISTS_LIMIT,
     }
     if payload.includeLastFm and not stats.enabled:

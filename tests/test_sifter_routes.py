@@ -604,6 +604,12 @@ def test_a_few_excluded_playlists_are_read_beyond_the_cap(monkeypatch) -> None:
     assert payload["comparison"]["excludedNotRead"] == 13 - extra
 
 
+def test_an_excluded_playlist_that_fails_to_load_counts_as_not_read(monkeypatch) -> None:
+    payload, _ = _preview_with_many_playlists(monkeypatch, 5, ["p1", "p2"], unreadable="p2")
+
+    assert payload["comparison"]["excludedNotRead"] == 1
+
+
 def test_excluded_playlists_teach_the_model_when_slots_are_free(monkeypatch) -> None:
     payload, loaded = _preview_with_many_playlists(monkeypatch, 5, ["p0"])
 
