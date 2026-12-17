@@ -1985,6 +1985,11 @@ async function applySifterSuggestions() {
   }
 }
 
+// Results belong to the mode they were made in: drop them like a source change does.
+document.getElementById("sifter-sort-only")?.addEventListener("change", () => {
+  resetSifterState();
+  setSifterStatus("Mode changed. Run Sift again.");
+});
 if (sifterAnalyzeButton) {
   sifterAnalyzeButton.addEventListener("click", () => {
     void analyzeSelectedPlaylist();

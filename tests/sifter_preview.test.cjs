@@ -292,3 +292,29 @@ test("a preview remembers whether it was a mixed-playlist run", async () => {
   assert.equal(context.sent, false);
   assert.equal(context.sifterState.sortOnly, false);
 });
+
+test("changing the mixed-playlist mode clears old results and hides Apply", () => {
+  const calls = [];
+  const apply = { hidden: false };
+  const sifterState = { sourcePlaylistId: "a", suggestions: [{}], newPlaylistSuggestions: [{}], excludedPlaylistIds: new Set() };
+  let status = "";
+  let onChange;
+  const context = {
+    sifterState,
+    document: { getElementById: () => ({ addEventListener: (_, fn) => { onChange = fn; } }) },
+    sifterApplyButton: apply,
+    sifterProgressElement: null, sifterAnalysisElement: null, sifterSuggestionsElement: null, sifterNewPlaylistsElement: null,
+    setSifterBusy: () => {},
+    setSifterStatus: (m) => { status = m; },
+    setSifterApplyStatus: () => {},
+    hideElement: (el) => { if (el === apply) apply.hidden = true; },
+  };
+  const start = app.indexOf('document.getElementById("sifter-sort-only")?.addEventListener');
+  vm.runInNewContext(grab("function resetSifterState(") + "\n" + app.slice(start, app.indexOf("\n});", start) + 4), context);
+  assert.equal(typeof onChange, "function");
+  onChange();
+  assert.equal(sifterState.suggestions.length, 0);
+  assert.equal(sifterState.sourcePlaylistId, "");
+  assert.equal(apply.hidden, true);
+  assert.match(status, /Run Sift again/);
+});
