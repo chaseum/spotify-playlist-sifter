@@ -24,6 +24,14 @@ h1 {
   overflow-x: auto;
 }
 
+/* Wide screen: let the table grow past the text column so Reasons is not cut off. */
+@media (min-width: 1080px) {
+  #sifter-suggestions {
+    width: 1020px;
+    margin-left: -170px;
+  }
+}
+
 /* Without a floor the Reasons column is squeezed and every row grows very tall. */
 #sifter-suggestions td:last-child {
   min-width: 240px;
