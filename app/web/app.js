@@ -563,7 +563,7 @@ function renderPlaylists() {
       playlistsStatusElement.textContent = playlistState.error;
     } else if (playlistItems.length === 0) {
       playlistsStatusElement.textContent = "No playlists found.";
-    } else if (filteredPlaylists !== null && allPlaylistsTruncated) {
+    } else if (filteredPlaylists !== null && allPlaylistsTruncated && allPlaylistsCache) {
       playlistsStatusElement.textContent =
         `Search covers only your first ${allPlaylistsCache.length} playlists; others are not listed.`;
     } else {
