@@ -319,7 +319,7 @@ test("a track sent to an existing playlist leaves its suggested new playlist", (
   const context = {
     toInteger: Number,
     sifterState: {
-      sourcePlaylistId: "src",
+      sourcePlaylistId: "src", excludedPlaylistIds: new Set(),
       suggestions: [{ trackUri: "a" }, { trackUri: "b" }],
       newPlaylistSuggestions: [{ suggestedName: "Jazz", trackUris: ["a", "b"] }],
     },
