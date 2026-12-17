@@ -30,3 +30,12 @@ def test_add_recco_audio_fills_covered_tracks_only(monkeypatch):
     assert sifter_holdout.add_recco_audio(data) == 0.5
     assert data[0]["tracks"][0]["audio"] == {"energy": 0.5}
     assert data[0]["tracks"][1]["audio"] == {}
+
+
+def test_calibration_stats_zero_ece_when_confidence_matches_accuracy():
+    from ml.sifter_calibration import stats
+
+    result = stats([0.8] * 5 + [0.6] * 5, [1, 1, 1, 1, 0, 1, 1, 1, 0, 0], total=10)
+
+    assert result["ece"] == 0.0
+    assert result["ticked_recall"] == 0.7
