@@ -414,6 +414,15 @@ def _add_in_chunks(
     """Return (snapshot IDs, tracks added, error) so earlier chunks stay counted."""
     snapshot_ids: list[str] = []
     added = 0
+    # Spotify cannot add local files, and one bad URI fails the whole batch of 100.
+    local = [uri for uri in uris if uri.startswith("spotify:local:")]
+    uris = [uri for uri in uris if not uri.startswith("spotify:local:")]
+    skipped = (
+        f"{len(local)} local file{'s were' if len(local) > 1 else ' was'} not copied. "
+        "Spotify cannot add local files."
+        if local
+        else None
+    )
     for chunk in _chunked(uris, ADD_ITEMS_CHUNK_SIZE):
         try:
             response = add_items_to_playlist_for_session(
@@ -424,17 +433,16 @@ def _add_in_chunks(
         except SpotifyClientError as exc:
             if exc.auth_error:
                 raise _http_error(exc) from exc
-            return (
-                snapshot_ids,
-                added,
+            message = (
                 f"{exc.message.rstrip('.')}. {added} of {len(uris)} tracks were copied. "
-                f"The other {len(uris) - added} were not.",
+                f"The other {len(uris) - added} were not."
             )
+            return snapshot_ids, added, f"{message} {skipped}" if skipped else message
         added += len(chunk)
         snapshot_id = response.get("snapshot_id")
         if isinstance(snapshot_id, str) and snapshot_id:
             snapshot_ids.append(snapshot_id)
-    return snapshot_ids, added, None
+    return snapshot_ids, added, skipped
 
 
 @router.post("/api/sift/apply")
