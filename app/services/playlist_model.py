@@ -13,6 +13,7 @@ import warnings
 from typing import Any
 
 import numpy as np
+from joblib import parallel_config
 from scipy import sparse
 from sklearn.decomposition import TruncatedSVD
 from sklearn.ensemble import RandomForestClassifier
@@ -167,9 +168,12 @@ def membership_probabilities(
         if train.size == 0:
             continue
         model = OneVsRestClassifier(
-            LogisticRegression(C=REGULARIZATION, solver="liblinear", random_state=RANDOM_SEED)
+            LogisticRegression(C=REGULARIZATION, solver="liblinear", random_state=RANDOM_SEED),
+            n_jobs=-1,
         )
-        with warnings.catch_warnings():  # a playlist holding every training track is fine
+        # liblinear releases the GIL, so threads speed this up without copying the data.
+        # catch_warnings: a playlist holding every training track is fine.
+        with parallel_config("threading"), warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             model.fit(features[train], labels[train])
         probabilities[test] = model.predict_proba(features[test])
