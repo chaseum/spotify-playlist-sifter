@@ -35,6 +35,7 @@ const run = async (overrides) => {
     toInteger: Number,
     sifterApplyButton: {},
     playlistState: { loading: false },
+    searchPlaylists: () => {},
     ...overrides,
   };
   await vm.runInNewContext(apply + "\napplySifterSuggestions()", context);
@@ -58,6 +59,16 @@ test("a playlist list still loading during a create is requested again", async (
   await run({
     apiSiftApply: async () => ({ copied: [], createdPlaylists: [{}], errors: [] }),
     playlistState: { loading: true },
+    searchPlaylists: () => { searches++; },
+  });
+  assert.equal(searches, 1);
+});
+
+test("a playlist list already on screen is requested again after a create", async () => {
+  let searches = 0;
+  await run({
+    apiSiftApply: async () => ({ copied: [], createdPlaylists: [{}], errors: [] }),
+    playlistState: { loading: false },
     searchPlaylists: () => { searches++; },
   });
   assert.equal(searches, 1);
