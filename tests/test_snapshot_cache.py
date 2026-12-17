@@ -174,3 +174,61 @@ def test_sign_out_during_a_read_leaves_nothing_cached(fake, monkeypatch):
     monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", slow)
     sifter_route._comparison_items("s1", fake.listed()[1])
     assert cache._ENTRIES == {}
+
+
+def _themed(theme: str, n: int, start: int = 0) -> list[dict]:
+    return [{"track": {"uri": f"spotify:track:{theme}{j}", "name": f"{theme}{j}", "type": "track",
+                       "artists": [{"id": f"{theme}{j % 7}", "name": f"{theme} artist {j % 7}"}],
+                       "album": {"name": f"{theme} album {j % 5}", "release_date": "2001-01-01"}}}
+            for j in range(start, start + n)]
+
+
+def test_concurrent_sifts_match_sequential_and_do_not_leak_between_sessions(fake, monkeypatch):
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient as Client
+
+    # Each session has its own library: its source mixes the themes of its two playlists.
+    themes = {"s1": ("rock", "jazz"), "s2": ("metal", "folk")}
+    library = {sid: {"src": _themed(a, 30) + _themed(b, 30), "pa": _themed(a, 120, 100), "pb": _themed(b, 120, 100)}
+               for sid, (a, b) in themes.items()}
+    monkeypatch.setattr(playlist_analysis, "get_playlist_items_for_session",
+                        lambda session_id, playlist_id, limit, offset: {"items": library[session_id][playlist_id][offset : offset + limit],
+                                                         "total": len(library[session_id][playlist_id])})
+    monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda sid, max_playlists: [
+        {"id": p, "name": p, "snapshot_id": "v1", "items": {"total": len(t)}} for p, t in library[sid].items()])
+
+    def sift_as(session):
+        r = Client(app).post("/api/playlists/src/sift-preview", cookies={sifter_route.SESSION_COOKIE_NAME: session}, json={})
+        assert r.status_code == 200
+        return r.json()
+
+    started = time.perf_counter()
+    expected = {sid: sift_as(sid) for sid in themes}
+    sequential = time.perf_counter() - started
+    for sid, (a, b) in themes.items():  # the fixture is distinguishable, so a leak would show
+        assert {s["trackUri"].split(":")[-1].rstrip("0123456789") for s in expected[sid]["suggestions"]} == {a, b}
+
+    results, errors = [], []
+
+    def run(sid):
+        try:
+            results.append((sid, sift_as(sid)))
+        except BaseException as exc:  # noqa: BLE001 - any failure fails the test
+            errors.append(exc)
+
+    for cache_state in ("warm", "cold"):
+        if cache_state == "cold":
+            cache._ENTRIES.clear()
+        results.clear()
+        threads = [threading.Thread(target=run, args=(sid,)) for sid in ("s1", "s2", "s1", "s2")]
+        started = time.perf_counter()
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        print(f"sequential x2 {sequential:.2f}s, concurrent x4 ({cache_state}) {time.perf_counter() - started:.2f}s")
+        assert not errors
+        assert len(results) == 4
+        for sid, result in results:
+            assert result == expected[sid]
+    assert {k[0] for k in cache._ENTRIES} == {"s1", "s2"}
