@@ -14,6 +14,7 @@ from app.services.spotify_oauth import clear_tokens, get_tokens, store_tokens
 SPOTIFY_API_BASE_URL = "https://api.spotify.com"
 MAX_RATE_LIMIT_RETRIES = 3
 MAX_RETRY_AFTER_SECONDS = 10
+SERVER_RETRY_DELAY_SECONDS = 1
 REFRESH_LOCK = threading.Lock()  # ponytail: one global lock, per-session if refresh contention shows up
 
 
@@ -71,14 +72,25 @@ def _spotify_request_json(
     method: str = "GET",
     json_payload: dict[str, Any] | None = None,
 ) -> Any:
-    """Single request with bounded 429 backoff, so concurrent callers don't drop data."""
-    for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+    """Single request with bounded 429 backoff, so concurrent callers don't drop data.
+
+    A GET also gets one retry on 5xx or timeout (timeouts surface as 502). Writes never
+    retry that way: a repeated add would duplicate tracks.
+    """
+    rate_limited = 0
+    server_retried = False
+    while True:
         try:
             return _spotify_request_json_once(path, access_token, method, json_payload)
         except SpotifyClientError as exc:
-            if exc.status_code != 429 or attempt == MAX_RATE_LIMIT_RETRIES:
+            if method == "GET" and exc.status_code >= 500 and not server_retried:
+                server_retried = True
+                time.sleep(SERVER_RETRY_DELAY_SECONDS)
+            elif exc.status_code == 429 and rate_limited < MAX_RATE_LIMIT_RETRIES:
+                rate_limited += 1
+                time.sleep(min(max(exc.retry_after, 1), MAX_RETRY_AFTER_SECONDS))
+            else:
                 raise
-            time.sleep(min(max(exc.retry_after, 1), MAX_RETRY_AFTER_SECONDS))
 
 
 def _spotify_request_json_once(
