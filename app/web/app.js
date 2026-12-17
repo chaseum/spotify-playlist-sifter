@@ -1704,8 +1704,10 @@ function renderSifterSuggestions() {
     const row = document.createElement("tr");
 
     const checkboxCell = document.createElement("td");
+    let rowCheckbox = null;
     if (isSelectableSuggestion(suggestion)) {
       const checkbox = document.createElement("input");
+      rowCheckbox = checkbox;
       checkbox.type = "checkbox";
       // Mixed playlist: copies start ticked. Not-mixed (does-not-belong) review: nothing does.
       checkbox.checked = sifterState.sortOnly && suggestion.action === "copy_to_playlist";
@@ -1740,6 +1742,10 @@ function renderSifterSuggestions() {
         // No target yet: the first (best) option stays selected.
         targetSelect.appendChild(option);
       }
+      // Picking a destination means "copy it there": no second tap on the tick box.
+      targetSelect.addEventListener("change", () => {
+        if (rowCheckbox) rowCheckbox.checked = true;
+      });
       targetCell.appendChild(targetSelect);
     } else {
       targetCell.textContent = suggestion.targetPlaylistName || "";
