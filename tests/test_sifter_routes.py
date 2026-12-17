@@ -148,7 +148,7 @@ def test_sift_preview_returns_suggestions_without_mutation(monkeypatch) -> None:
     monkeypatch.setattr(
         sifter_route,
         "fetch_all_playlist_items",
-        lambda session_id, playlist_id: items_by_playlist[playlist_id],
+        lambda session_id, playlist_id, **kw: items_by_playlist[playlist_id],
     )
     monkeypatch.setattr(
         sifter_route, "fetch_genres_by_artist_id", lambda session_id, artist_ids: {}
@@ -200,7 +200,7 @@ def test_sift_preview_skips_unreadable_comparison_playlists(monkeypatch) -> None
         ],
     )
 
-    def fake_fetch_items(session_id, playlist_id):
+    def fake_fetch_items(session_id, playlist_id, **kwargs):
         if playlist_id == "forbidden":
             raise SpotifyClientError(status_code=403, message="Forbidden")
         return [_rock_item(0)]
@@ -451,7 +451,7 @@ def test_sift_preview_only_targets_writable_playlists(monkeypatch) -> None:
     )
     read: list[str] = []
 
-    def fake_fetch_items(session_id, playlist_id):
+    def fake_fetch_items(session_id, playlist_id, **kwargs):
         read.append(playlist_id)
         return [{"item": _rock_item(0)["track"]}]
 
@@ -477,7 +477,7 @@ def test_sift_preview_explains_unreadable_source(monkeypatch) -> None:
     )
     monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda session_id, max_playlists: [])
 
-    def forbidden(session_id, playlist_id):
+    def forbidden(session_id, playlist_id, **kwargs):
         raise SpotifyClientError(status_code=403, message="Forbidden")
 
     monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", forbidden)
@@ -527,7 +527,7 @@ def test_sift_preview_progress_never_goes_backwards(monkeypatch) -> None:
     playlists = [{"id": f"p{i}", "name": f"P{i}"} for i in range(8)]
     monkeypatch.setattr(sifter_route, "get_playlist_for_session", lambda **kw: {"name": "S"})
     monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda sid, max_playlists: playlists)
-    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", lambda sid, pid: [])
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", lambda sid, pid, **kw: [])
     monkeypatch.setattr(sifter_route, "fetch_genres_by_artist_id", lambda sid, ids: {})
     monkeypatch.setattr(sifter_route, "enrich_profiles", lambda **kw: None)
     percents: list[int] = []
@@ -556,7 +556,7 @@ def _preview_with_many_playlists(monkeypatch, count: int, excluded: list[str], u
     monkeypatch.setattr(sifter_route, "fetch_my_playlists", lambda session_id, max_playlists: listed)
     loaded: list[str] = []
 
-    def fake_fetch_items(session_id, playlist_id):
+    def fake_fetch_items(session_id, playlist_id, **kwargs):
         loaded.append(playlist_id)
         if playlist_id == unreadable:
             raise SpotifyClientError(status_code=502, message="Spotify API unavailable")
@@ -618,3 +618,25 @@ def test_all_playlists_lists_past_200_and_flags_a_cut_off_list(monkeypatch) -> N
     assert response.json()["truncated"] is False
     monkeypatch.setattr(sifter_route, "ALL_PLAYLISTS_LIMIT", 100)
     assert client.get("/api/playlists", cookies=SESSION_COOKIE).json()["truncated"] is True
+
+
+def test_sift_preview_reads_the_whole_source_but_caps_comparisons(monkeypatch) -> None:
+    caps: dict[str, object] = {}
+    monkeypatch.setattr(sifter_route, "get_playlist_for_session", lambda **kw: {"name": "S"})
+    monkeypatch.setattr(
+        sifter_route,
+        "fetch_my_playlists",
+        lambda sid, max_playlists: [{"id": "src", "name": "S"}, {"id": "o", "name": "O"}],
+    )
+
+    def fake_fetch_items(session_id, playlist_id, **kwargs):
+        caps[playlist_id] = kwargs.get("max_items", "default")
+        return [_rock_item(0)]
+
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", fake_fetch_items)
+    monkeypatch.setattr(sifter_route, "fetch_genres_by_artist_id", lambda sid, ids: {})
+
+    response = client.post("/api/playlists/src/sift-preview", cookies=SESSION_COOKIE, json={})
+
+    assert response.status_code == 200
+    assert caps == {"src": None, "o": "default"}

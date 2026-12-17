@@ -238,7 +238,9 @@ def _build_sift_preview(
 
         report(8, "Reading the selected playlist")
         try:
-            source_items = fetch_all_playlist_items(session_id, playlist_id)
+            source_items = fetch_all_playlist_items(
+                session_id, playlist_id, max_items=None
+            )
         except SpotifyClientError as exc:
             if exc.status_code == 403 and not exc.auth_error:
                 raise HTTPException(status_code=403, detail=UNREADABLE_SOURCE_MESSAGE) from exc

@@ -169,10 +169,13 @@ def track_tokens(profile: dict[str, Any]) -> dict[str, float]:
     return tokens
 
 
-def fetch_all_playlist_items(session_id: str, playlist_id: str) -> list[dict[str, Any]]:
+def fetch_all_playlist_items(
+    session_id: str, playlist_id: str, max_items: int | None = MAX_ITEMS_PER_PLAYLIST
+) -> list[dict[str, Any]]:
+    """max_items=None reads to the end (the sift source); the default bounds comparison cost."""
     items: list[dict[str, Any]] = []
     offset = 0
-    while len(items) < MAX_ITEMS_PER_PLAYLIST:
+    while max_items is None or len(items) < max_items:
         payload = get_playlist_items_for_session(
             session_id=session_id,
             playlist_id=playlist_id,
