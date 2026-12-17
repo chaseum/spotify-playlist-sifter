@@ -43,3 +43,17 @@ def test_track_in_three_playlists_is_not_flagged_for_being_shared():
     items = score_items(lib)
     flagged = {i["uri"] for i in sorted(items, key=lambda i: -i["score"])[: len(items) // 10]}
     assert not flagged & {t["uri"] for t in shared}
+
+
+def test_per_playlist_planting_leaves_some_playlists_untouched():
+    from ml.sifter_clean_untouched import plant_per_playlist, run
+
+    def track(uri, g):
+        return {"uri": uri, "tokens": {f"artist:{uri}": 1.0, f"genre:{g}": 1.0, "album:x": 1.0}}
+
+    lib = [{"id": g, "name": g, "tracks": [track(f"{g}{i}", g) for i in range(40)]} for g in ("a", "b", "c")]
+    planted, truth, receivers, _ = plant_per_playlist(lib, 1)
+    assert len(receivers) == 2 and truth and {b for b, _ in truth} == receivers
+    assert sum(len(p["tracks"]) for p in planted) == 120
+    runs, _ = run(lib, (1,))
+    assert runs[0]["nameless_flagged_or_suggested"] == 0
