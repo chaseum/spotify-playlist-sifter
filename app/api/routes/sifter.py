@@ -16,10 +16,12 @@ from app.services.playlist_analysis import (
     enrich_profiles,
     fetch_all_playlist_items,
     fetch_genres_by_artist_id,
+    MAX_ITEMS_PER_PLAYLIST,
     fetch_my_playlists,
     normalize_track,
     track_tokens,
 )
+from app.services.playlist_items_cache import get_items, put_items
 from app.services.playlist_classifier import PlaylistTracks, classify_playlist
 from app.services.spotify_client import (
     SpotifyClientError,
@@ -208,6 +210,28 @@ def _writable_playlists(session_id: str, playlists: list[dict]) -> list[dict]:
     ]
 
 
+def _listed_total(playlist: dict) -> int | None:
+    for key in ("items", "tracks"):  # Feb 2026 renamed tracks to items
+        listed = playlist.get(key)
+        if isinstance(listed, dict) and isinstance(listed.get("total"), int):
+            return listed["total"]
+    return None
+
+
+def _comparison_items(session_id: str, playlist: dict) -> list[dict]:
+    """Raw items of a comparison playlist; reused while its snapshot_id is unchanged."""
+    playlist_id, snapshot_id = playlist["id"], playlist.get("snapshot_id")
+    cached = get_items(session_id, playlist_id, snapshot_id)
+    if cached is not None:
+        return cached
+    items = fetch_all_playlist_items(session_id, playlist_id)
+    # Cache only a read that is provably whole: as many items as the list said (up to the cap).
+    total = _listed_total(playlist)
+    if total is not None and len(items) == min(total, MAX_ITEMS_PER_PLAYLIST):
+        put_items(session_id, playlist_id, snapshot_id, items)
+    return items
+
+
 def _build_sift_preview(
     session_id: str,
     playlist_id: str,
@@ -264,7 +288,7 @@ def _build_sift_preview(
         def load_profiles(playlist: dict) -> list[dict] | None:
             nonlocal loaded_count
             try:
-                items = fetch_all_playlist_items(session_id, playlist["id"])
+                items = _comparison_items(session_id, playlist)
             except SpotifyClientError as exc:
                 if exc.auth_error:
                     raise

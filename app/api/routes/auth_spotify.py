@@ -3,6 +3,7 @@ from fastapi.responses import RedirectResponse
 from urllib.parse import urlencode
 
 from app.core.config import settings
+from app.services.playlist_items_cache import clear_session
 from app.services.spotify_oauth import (
     build_authorize_url,
     clear_tokens,
@@ -117,6 +118,7 @@ async def spotify_callback(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    clear_session(session_id)  # the same cookie may now belong to a different account
     store_tokens(session_id=session_id, token_data=token_data)
 
     response = RedirectResponse(url="/", status_code=302)
