@@ -168,7 +168,7 @@ def _refresh_access_token(refresh_token: str) -> dict[str, Any]:
             body = response.read().decode("utf-8")
     except HTTPError as exc:
         if exc.code not in (400, 401):  # an outage is not a sign-out; keep the session
-            raise SpotifyClientError(status_code=502, message="Spotify token endpoint unavailable") from exc
+            raise SpotifyClientError(status_code=502, message="Spotify is temporarily unavailable") from exc
         error_body = exc.read().decode("utf-8", errors="replace")
         payload = None
         if error_body:
@@ -179,7 +179,7 @@ def _refresh_access_token(refresh_token: str) -> dict[str, Any]:
         message = _extract_error_message(payload, "Not authorized")
         raise SpotifyClientError(status_code=401, message=message, auth_error=True) from exc
     except (OSError, HTTPException) as exc:
-        raise SpotifyClientError(status_code=502, message="Spotify token endpoint unavailable") from exc
+        raise SpotifyClientError(status_code=502, message="Spotify is temporarily unavailable") from exc
 
     token_data = _decode_json(body)
     if not isinstance(token_data, dict):

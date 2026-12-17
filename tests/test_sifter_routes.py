@@ -753,7 +753,7 @@ def test_sift_apply_mixed_local_new_playlist_still_created(monkeypatch) -> None:
 def test_sift_apply_refresh_outage_keeps_counts_of_copied_tracks(monkeypatch) -> None:
     def fake_add(session_id, playlist_id, uris):
         if uris[0] != "spotify:track:0":
-            raise SpotifyClientError(status_code=502, message="Spotify token endpoint unavailable")
+            raise SpotifyClientError(status_code=502, message="Spotify is temporarily unavailable")
         return {"snapshot_id": "snap"}
 
     monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
