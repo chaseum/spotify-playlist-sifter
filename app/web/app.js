@@ -1642,6 +1642,7 @@ function setSifterCheckboxes(shouldCheck) {
   for (const checkbox of checkboxes) {
     const confidence = confidenceByUri.get(checkbox.dataset.trackUri);
     checkbox.checked = confidence !== undefined && shouldCheck(confidence);
+    if (!checkbox.checked) checkbox.clearNewPlaylistTarget?.();
     ticked += checkbox.checked;
   }
   return ticked;
@@ -1749,6 +1750,14 @@ function renderSifterSuggestions() {
         option.selected = true;
         targetSelect.appendChild(option);
         rowCheckbox.disabled = true;
+        // Unticked means "stay for the new playlist": the picker must not keep showing an existing one.
+        rowCheckbox.clearNewPlaylistTarget = () => {
+          targetSelect.value = "";
+          rowCheckbox.disabled = true;
+        };
+        rowCheckbox.addEventListener("change", () => {
+          if (!rowCheckbox.checked) rowCheckbox.clearNewPlaylistTarget();
+        });
       }
       for (const alternative of alternatives) {
         const option = document.createElement("option");
