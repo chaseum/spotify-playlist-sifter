@@ -478,3 +478,19 @@ def test_sort_only_output_does_not_depend_on_the_outlier_constants(monkeypatch) 
     monkeypatch.setattr(pc, "OUTLIER_MAX_CURRENT_FIT", 0.1)
     monkeypatch.setattr(pc, "OUTLIER_MIN_OTHER_FIT", 0.5)
     assert classify_playlist(source, [rock, jazz], sort_only=True) == new
+
+
+def test_excluding_the_best_playlist_does_not_push_the_track_into_a_poor_match() -> None:
+    others = [
+        PlaylistTracks(name, name, [_track(f"spotify:track:{name}{i}", dict(tokens)) for i in range(8)])
+        for name, tokens in (
+            ("rock", ROCK_TOKENS),
+            ("jazz", JAZZ_TOKENS),
+            ("folk", {"artist:bard": 3.0, "genre:folk": 2.0}),
+        )
+    ]
+    source = PlaylistTracks("src", "Mix", [_track(f"spotify:track:x{i}", dict(ROCK_TOKENS)) for i in range(3)])
+
+    result = classify_playlist(source, others, excluded_playlist_ids=frozenset({"rock"}), sort_only=True)
+
+    assert all(s["action"] != "copy_to_playlist" for s in result["suggestions"])
