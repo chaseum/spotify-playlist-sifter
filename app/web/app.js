@@ -1915,7 +1915,8 @@ async function previewSiftSuggestions() {
     );
     if (sifterState.suggestions.length > 0) {
       const reduceMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-      sifterSuggestionsElement?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+      // The status line sits just above the results and names the playlists that were left out.
+      sifterStatusElement?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
     }
   } catch (error) {
     if (!isCurrent()) return;

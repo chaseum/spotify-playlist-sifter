@@ -419,7 +419,7 @@ async function scrolledAfterPreview({ selectedAfter, reduceMotion = false }) {
     sifterState: { excludedPlaylistIds: new Set(), sourcePlaylistId: "" },
     document: { getElementById: () => null },
     matchMedia: () => ({ matches: reduceMotion }),
-    sifterSuggestionsElement: { scrollIntoView: (o) => calls.push(o) },
+    sifterStatusElement: { scrollIntoView: (o) => calls.push(o) },
     sifterProgressElement: null, sifterApplyButton: null,
     isPlaylistSelected: () => true, getSelectedPlaylistName: () => "A",
     setSifterBusy: noop, setSifterStatus: noop, setSifterApplyStatus: noop, showElement: noop, hideElement: noop,
