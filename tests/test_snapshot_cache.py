@@ -161,3 +161,16 @@ def test_apply_then_next_sift_sees_the_new_tracks(fake):
     assert cache.get_items("s1", "p2", "v2") is not None and len(cache.get_items("s1", "p2", "v2")) == 121
     assert before is not None
 
+
+
+def test_sign_out_during_a_read_leaves_nothing_cached(fake, monkeypatch):
+    real = sifter_route.fetch_all_playlist_items
+
+    def slow(session_id, playlist_id):
+        items = real(session_id, playlist_id)
+        cache.clear_session(session_id)  # sign-out lands while the read is running
+        return items
+
+    monkeypatch.setattr(sifter_route, "fetch_all_playlist_items", slow)
+    sifter_route._comparison_items("s1", fake.listed()[1])
+    assert cache._ENTRIES == {}
