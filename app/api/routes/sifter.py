@@ -433,10 +433,9 @@ def _add_in_chunks(
         except SpotifyClientError as exc:
             if exc.auth_error:
                 raise _http_error(exc) from exc
-            message = (
-                f"{exc.message.rstrip('.')}. {added} of {len(uris)} tracks were copied. "
-                f"The other {len(uris) - added} were not."
-            )
+            message = f"{exc.message.rstrip('.')}. Copied {added} of {len(uris)} tracks."
+            if exc.status_code >= 500:  # the add may have gone through before the reply was lost
+                message += " Some of the others may have been added too, so check the playlist before trying again."
             return snapshot_ids, added, f"{message} {skipped}" if skipped else message
         added += len(chunk)
         snapshot_id = response.get("snapshot_id")
