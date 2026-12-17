@@ -378,3 +378,35 @@ test("changing the mixed-playlist mode clears old results and hides Apply", () =
   onChange(); // nothing on screen now, so nothing to say
   assert.equal(status, "");
 });
+
+test("unticking a new-playlist row, singly or in bulk, clears the destination it had picked", () => {
+  const made = [];
+  const el = () => {
+    const node = { children: [], dataset: {}, on: {}, setAttribute() {}, addEventListener(k, f) { this.on[k] = f; }, appendChild(c) { this.children.push(c); } };
+    made.push(node);
+    return node;
+  };
+  const context = vm.createContext({
+    sifterSuggestionsElement: { ...el(), querySelectorAll: () => made.filter((n) => n.type === "checkbox") },
+    sifterState: { sortOnly: true, suggestions: [{
+      trackUri: "t", action: "create_new_playlist", trackName: "T", targetPlaylistName: "Jazz", confidence: 96,
+      targetPlaylistId: null, alternatives: [{ playlistId: "p", playlistName: "P", fit: 0.2 }],
+    }] },
+    document: { createElement: el },
+    SIFTER_ACTION_LABELS: {},
+    buildSifterToolbar: el,
+    isSelectableSuggestion: () => true,
+    toInteger: Number,
+  });
+  vm.runInContext(grab("function renderSifterSuggestions(") + "\n" + grab("function setSifterCheckboxes(") + "\nrenderSifterSuggestions()", context);
+  const box = made.find((n) => n.type === "checkbox");
+  const select = made.find((n) => n.dataset.role === "sifter-target");
+  const pick = () => { select.value = "p"; select.on.change(); };
+  pick();
+  vm.runInContext("setSifterCheckboxes(() => false)", context);
+  assert.deepEqual([select.value, box.checked, box.disabled], ["", false, true]);
+  pick();
+  box.checked = false;
+  box.on.change();
+  assert.deepEqual([select.value, box.checked, box.disabled], ["", false, true]);
+});
