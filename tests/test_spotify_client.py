@@ -73,3 +73,29 @@ def test_post_timeout_is_sent_once(monkeypatch):
     with pytest.raises(spotify_client.SpotifyClientError):
         spotify_client._spotify_request_json("/v1/playlists/p/items", "t", "POST", {"uris": []})
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("status, signed_out", [(400, True), (401, True), (500, False), (503, False)])
+def test_refresh_only_400_and_401_mean_signed_out(monkeypatch, status, signed_out):
+    _fake_urlopen(monkeypatch, [status])
+    with pytest.raises(spotify_client.SpotifyClientError) as caught:
+        spotify_client._refresh_access_token("refresh")
+    assert caught.value.auth_error is signed_out
+    assert (caught.value.status_code == 401) is signed_out
+    if not signed_out:
+        assert "Not authorized" not in caught.value.message
+
+
+def test_refresh_timeout_is_temporary_and_keeps_the_session(monkeypatch):
+    _fake_urlopen(monkeypatch, [TimeoutError("timed out")])
+    cleared = []
+    monkeypatch.setattr(spotify_client, "clear_tokens", cleared.append)
+    monkeypatch.setattr(spotify_client, "get_tokens", lambda sid: {"access_token": "a", "refresh_token": "r"})
+
+    def expired(access_token):
+        raise spotify_client.SpotifyClientError(status_code=401, message="expired", auth_error=True)
+
+    with pytest.raises(spotify_client.SpotifyClientError) as caught:
+        spotify_client._request_for_session("s", expired)
+    assert caught.value.auth_error is False
+    assert cleared == []

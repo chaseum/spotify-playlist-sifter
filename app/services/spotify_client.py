@@ -167,6 +167,8 @@ def _refresh_access_token(refresh_token: str) -> dict[str, Any]:
         with urlopen(request, timeout=15) as response:
             body = response.read().decode("utf-8")
     except HTTPError as exc:
+        if exc.code not in (400, 401):  # an outage is not a sign-out; keep the session
+            raise SpotifyClientError(status_code=502, message="Spotify token endpoint unavailable") from exc
         error_body = exc.read().decode("utf-8", errors="replace")
         payload = None
         if error_body:
