@@ -41,11 +41,15 @@ def _artist_of(tokens: dict[str, float]) -> str:
     return next((t for t in tokens if t.startswith("artist:")), "")
 
 
-def simulate(playlists: list[dict[str, Any]], seed: int, by_artist: bool) -> dict[str, float]:
+def sort_held_out(
+    playlists: list[dict[str, Any]], seed: int, by_artist: bool, pool: set[str] | None = None
+) -> tuple[list[dict[str, Any]], dict[str, set[str]]]:
+    """Hold out HELD_OUT of all groups (drawn from `pool` if given), return (suggestions, homes)."""
     tracks = {t["uri"]: t for p in playlists for t in p["tracks"]}
     key = (lambda u: _artist_of(tracks[u]["tokens"]) or u) if by_artist else (lambda u: u)
     groups = sorted({key(uri) for uri in tracks})
-    chosen = set(random.Random(seed).sample(groups, int(len(groups) * HELD_OUT)))
+    candidates = [g for g in groups if pool is None or g in pool]
+    chosen = set(random.Random(seed).sample(candidates, int(len(groups) * HELD_OUT)))
     held = [uri for uri in tracks if key(uri) in chosen]
     held_set = set(held)
     homes: dict[str, set[str]] = {uri: set() for uri in held}
@@ -60,10 +64,12 @@ def simulate(playlists: list[dict[str, Any]], seed: int, by_artist: bool) -> dic
             )
         )
     source = PlaylistTracks("friend-mix", "friend mix", [_track(tracks[u]) for u in held])
-    result = classify_playlist(source, library, sort_only=True)
+    return classify_playlist(source, library, sort_only=True)["suggestions"], homes
 
+
+def simulate(playlists: list[dict[str, Any]], seed: int, by_artist: bool) -> dict[str, float]:
+    suggestions, homes = sort_held_out(playlists, seed, by_artist)
     top1, top3, copied, correct = 0, 0, 0, 0
-    suggestions = result["suggestions"]
     for s in suggestions:
         truth = homes[s["trackUri"]]
         ranked = [a["playlistId"] for a in s["alternatives"]]
@@ -72,7 +78,7 @@ def simulate(playlists: list[dict[str, Any]], seed: int, by_artist: bool) -> dic
         if s["action"] == "copy_to_playlist":
             copied += 1
             correct += s["targetPlaylistId"] in truth
-    total = len(held) or 1  # an omitted suggestion counts as a miss
+    total = len(homes) or 1  # an omitted suggestion counts as a miss
     return {
         "top1": top1 / total,
         "top3": top3 / total,
