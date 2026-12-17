@@ -489,6 +489,16 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     for new_playlist in payload.newPlaylists:
         name = new_playlist.name.strip()
         clean_uris = _clean_uris(new_playlist.trackUris)
+        local_count = sum(uri.startswith("spotify:local:") for uri in clean_uris)
+        if name and local_count and local_count == len(clean_uris):
+            errors.append(
+                {
+                    "name": name,
+                    "message": f"No playlist was created. {local_count} local file{'s were' if local_count > 1 else ' was'} "
+                    "left out, and Spotify cannot add local files.",
+                }
+            )
+            continue
         if not name or not clean_uris:
             errors.append(
                 {
