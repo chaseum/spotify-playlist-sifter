@@ -36,6 +36,9 @@ const run = async (overrides) => {
     sifterApplyButton: {},
     playlistState: { loading: false },
     searchPlaylists: () => {},
+    statusElement: {},
+    showElement: () => {},
+    disconnectedStepElement: {},
     ...overrides,
   };
   await vm.runInNewContext(apply + "\napplySifterSuggestions()", context);
@@ -132,6 +135,7 @@ test("tracks put into a new playlist are counted, and one error is not plural", 
 test("a sign-out partway says what was copied and where, and asks to sign in again", async () => {
   let status;
   let hidden = 0;
+  let shown;
   await run({
     apiSiftApply: async () => ({
       copied: [{ targetPlaylistId: "a", addedTrackCount: 100 }],
@@ -143,6 +147,8 @@ test("a sign-out partway says what was copied and where, and asks to sign in aga
     toInteger: (value, fallback) => (Number.isFinite(value) ? value : fallback),
     setSifterApplyStatus: message => { status = message; },
     hideElement: () => { hidden++; },
+    disconnectedStepElement: "connect section",
+    showElement: element => { shown = element; },
   });
   assert.equal(
     status,
@@ -150,6 +156,7 @@ test("a sign-out partway says what was copied and where, and asks to sign in aga
       "Sign in again, then run Sift again. It skips tracks a playlist already has.",
   );
   assert.equal(hidden, 1);
+  assert.equal(shown, "connect section");
 });
 
 test("a sign-out after another error does not claim the rest were not copied", async () => {

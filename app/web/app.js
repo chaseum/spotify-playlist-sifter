@@ -2006,6 +2006,9 @@ async function applySifterSuggestions() {
         }`,
         "Sign in again, then run Sift again. It skips tracks a playlist already has.",
       );
+      // Offer Connect without renderDisconnectedStep, which would hide this message and the results.
+      statusElement.textContent = "Spotify sign-in ended.";
+      showElement(disconnectedStepElement);
     }
     setSifterApplyStatus(parts.join(" "));
     hideElement(sifterApplyButton); // a second click would add every track again
