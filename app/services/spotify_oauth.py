@@ -9,6 +9,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from app.services.playlist_items_cache import clear_session
+
 PENDING_AUTH_TTL_SECONDS = 600
 PENDING_AUTH: dict[str, dict[str, Any]] = {}
 TOKENS_BY_SESSION: dict[str, dict[str, Any]] = {}
@@ -129,3 +131,4 @@ def get_tokens(session_id: str) -> dict[str, Any] | None:
 
 def clear_tokens(session_id: str) -> None:
     TOKENS_BY_SESSION.pop(session_id, None)
+    clear_session(session_id)
