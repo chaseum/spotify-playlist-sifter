@@ -1913,6 +1913,10 @@ async function previewSiftSuggestions() {
         : `Loaded ${sifterState.suggestions.length} suggestions. Review and apply below.` +
           siftCoverageNote(preview.comparison),
     );
+    if (sifterState.suggestions.length > 0) {
+      const reduceMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      sifterSuggestionsElement?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+    }
   } catch (error) {
     if (!isCurrent()) return;
     setSifterStatus(
