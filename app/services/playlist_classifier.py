@@ -26,6 +26,8 @@ WEAK_OTHER_FIT = 0.3
 # playlists scored ~0.0-0.01 and the least coherent topical playlist ~0.11.
 NO_TOPIC_MAX_COHERENCE = 0.05
 NO_TOPIC_MIN_TRACKS = 15  # smaller playlists are too short to judge either way
+# Topic-less by the owner's decision, whatever the model says (also in ml/sifter_clean.py).
+NO_TOPIC_NAMES = frozenset({"us!", "mixing and mashing"})
 NEW_PLAYLIST_MIN_TRACKS = 3
 # Tracks by one artist in a friend's mix usually belong together, so each one borrows this
 # much of the group's average. Unseen-artist holdout: top3 .795 -> .827, copies fewer but
@@ -374,6 +376,7 @@ def classify_playlist(
     no_topic = (
         playlist_coherence(probabilities, labels, NO_TOPIC_MIN_TRACKS) < NO_TOPIC_MAX_COHERENCE
     ) & (labels.sum(axis=0) >= NO_TOPIC_MIN_TRACKS)
+    no_topic |= np.array([p.name.strip().casefold() in NO_TOPIC_NAMES for p in playlists])
     probabilities[:, no_topic] = 0.0
     totals = probabilities.sum(axis=1, keepdims=True)
     probabilities = probabilities / np.where(totals > 0, totals, 1.0)

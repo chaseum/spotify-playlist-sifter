@@ -520,3 +520,23 @@ def test_songs_that_fit_an_excluded_playlist_are_not_grouped_into_a_new_one() ->
     assert not any("excluded" in r for r in by_uri["p0"]["reasons"])
     # Nothing excluded: unchanged, the rock songs are copied to Rock.
     assert classify_playlist(source, [rock, *kept], sort_only=True)["suggestions"][0]["targetPlaylistId"] == "rock"
+
+
+def test_playlists_named_as_topicless_by_decision_are_never_targets_or_flagged() -> None:
+    # The model finds these coherent (or too short to judge); the owner's decision still closes them.
+    rock = PlaylistTracks("rock", "Rock", [_track(f"r{i}", {**ROCK_TOKENS, f"album:r{i}": 1.0}) for i in range(30)])
+    us = PlaylistTracks("us", "us!", [_track(f"u{i}", {**JAZZ_TOKENS, f"album:u{i}": 1.0}) for i in range(30)])
+    mix = PlaylistTracks("mix", "Mixing and Mashing", [_track(f"m{i}", {**JAZZ_TOKENS, f"album:m{i}": 1.0}) for i in range(5)])
+    source = PlaylistTracks("src", "Mix", [_track("x", dict(JAZZ_TOKENS)), _track("y", dict(ROCK_TOKENS))])
+
+    result = classify_playlist(source, [rock, us, mix], sort_only=True)
+
+    for suggestion in result["suggestions"]:
+        assert suggestion["targetPlaylistId"] not in ("us", "mix")
+        assert not {"us", "mix"} & {a["playlistId"] for a in suggestion["alternatives"]}
+    assert sorted(result["ignoredPlaylistNames"]) == ["Mixing and Mashing", "us!"]
+
+    own = PlaylistTracks("own", "us!", [_track(f"o{i}", {**ROCK_TOKENS, f"album:o{i}": 1.0}) for i in range(20)] + [_track("odd", dict(JAZZ_TOKENS))])
+    jazz = PlaylistTracks("jazz", "Jazz", [_track(f"j{i}", {**JAZZ_TOKENS, f"album:j{i}": 1.0}) for i in range(30)])
+    flagged = classify_playlist(own, [rock, jazz])
+    assert all(s["action"] != "possible_outlier" for s in flagged["suggestions"])
