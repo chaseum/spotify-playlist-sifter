@@ -589,7 +589,19 @@ def test_excluded_playlists_do_not_use_cap_slots(monkeypatch) -> None:
 
     assert payload["comparison"]["playlistsSkipped"] == []
     assert "p52" in loaded
-    assert len(loaded) == 51  # excluding playlists never makes a sift read more
+    assert len(loaded) == 54  # source, 50 open, and the 3 excluded ones read beyond the cap
+
+
+def test_a_few_excluded_playlists_are_read_beyond_the_cap(monkeypatch) -> None:
+    excluded = [f"p{i}" for i in range(52, 65)]  # 13 excluded, after 52 open ones
+    payload, loaded = _preview_with_many_playlists(monkeypatch, 65, excluded)
+
+    extra = sifter_route.EXCLUDED_READS_BEYOND_CAP
+    assert extra > 0
+    assert len(loaded) == 51 + extra  # source, 50 open, a few excluded
+    assert "p52" in loaded and "p64" not in loaded
+    assert payload["comparison"]["playlistsCompared"] == 50
+    assert payload["comparison"]["excludedNotRead"] == 13 - extra
 
 
 def test_excluded_playlists_teach_the_model_when_slots_are_free(monkeypatch) -> None:
