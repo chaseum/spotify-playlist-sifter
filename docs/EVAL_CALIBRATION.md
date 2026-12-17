@@ -43,7 +43,7 @@ Ranking (AUC of right vs wrong) is unchanged by Platt (.736, .722) and slightly 
 ## Decision: no app change
 
 - On random tracks the map fixes the number (ECE .122 to .024). On unseen artists the gain is small (.109 to .082) and Brier does not move.
-- The honest number would make "Select 80%+" tick 60% more rows (share .35 to .62 on tracks) at lower precision (.97 to .91, and .94 to .85 on unseen artists). That is a change to what the button ticks, not a pure label fix, and it was not shown to be better.
+- The honest number would make "Select 80%+" tick many more rows (share .35 to .62 on tracks) at lower precision (.97 to .91, and .94 to .85 on unseen artists). That is a change to what the button ticks, not a pure label fix, and it was not shown to be better.
 - Under-confidence is the safe direction. A user who trusts "80%" gets more than they were promised.
 - A request-time fit would cost one extra `classify_playlist` run per internal holdout, about 0.5 s each on this library, so 8 runs add about 4 s. A fixed shipped map is free but was fitted on one library.
 
