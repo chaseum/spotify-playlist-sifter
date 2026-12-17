@@ -20,3 +20,6 @@ The 1.8 s and 4.2 s left are scoring on one CPU, not Spotify. Memory for 60 play
 
 ## Not verified
 Real Spotify: that the list always gives `snapshot_id` and an items total, and that a snapshot changes on every edit (such as a reorder or a removal) as documented. If either is missing, nothing is cached and behavior is as before.
+
+## Scoring cost (profiled Dec 17 2026), no code change
+cProfile of the second Sift, 50 playlists, synthetic library with many artists, genres and tags. About 70% (120 tracks) to 80% (300 tracks) of the time is the 204 liblinear logistic fits in `membership_probabilities` (4 folds, 51 playlists). That is the model, so it was left alone. The rest is spread out: building the sparse matrix about 5%, `vectorize`, `track_tokens` and the token dict copies about 2% each. No single piece is worth a change. Median of 5 with no network delay: 1.62 s (120 tracks) and 4.5 s (300 tracks), the same for the first and second Sift. A possible later gain is fitting the one-vs-rest models in parallel (`n_jobs`), which gives the same output but needs more than one CPU.
