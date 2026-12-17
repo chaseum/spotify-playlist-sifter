@@ -129,3 +129,42 @@ on Apply, which the check never claims; so nothing starts ticked here, copies in
 user ticks what they want. The mixed-playlist mode is unchanged (copies start ticked; its
 classifier output is identical before and after on the same inputs). Dropped rows are never
 `no_strong_fit`, so they stay out of new-playlist suggestions.
+
+## Per-playlist planting, untouched playlists (Dec 17 2026)
+
+`ml/sifter_clean_untouched.py`: about 2/3 of the topical playlists each receive 3% of their size
+in tracks moved in from other playlists (the track leaves its source); the other third stay
+untouched. Scored with `score_items` (the learned outside-share score, artist-grouped folds).
+Fixture: 30 playlists, about 3,550 scorable entries, 78-99 planted per seed. Seeds 11/22/33/44/55,
+run once, median [min-max]. No audio: the ReccoBeats cache is empty in this checkout, so this is
+the token-only model (the Dec 16 tables above had audio for ~81% of tracks). `us!` and
+`mixing and mashing` are never flagged and never suggested (checked: 0 entries).
+
+| flag rate | precision | recall | untouched entries flagged | share of flags landing in untouched playlists |
+|---|---|---|---|---|
+| 1% | .44 [.36-.49] | .17 [.16-.20] | 1.2% | .42 [.27-.49] |
+| 2% | .37 [.24-.42] | .30 [.22-.35] | 2.3% | .35 [.20-.49] |
+| 3% | .28 [.22-.33] | .35 [.30-.43] | 3.1% | .36 [.22-.48] |
+| 5% | .20 [.18-.23] | .40 [.38-.49] | 5.1% | .39 [.24-.43] |
+| 10% | .13 [.12-.15] | .56 [.51-.60] | 11.5% | .43 [.24-.44] |
+
+Suggested home (true source playlist): top-1 .44 [.43-.56], top-3 .66 [.62-.75], median rank 2.
+Runtime: about 0.3 s per scoring run without audio (about 3 s for the whole 5-seed script).
+
+Reading: untouched playlists are flagged at about the global flag rate, so the score does not
+tell a clean playlist from a dirty one; the flags there are not all false (real playlists hold
+their own odd tracks, which the eval cannot label), so "untouched flagged" is an upper bound on
+false flags. This is lower than the Dec 16 table; possible causes are the spread of plants over
+many small playlists and the missing audio, not separated here. The ranking is useful for a short review list
+(top 1-2%), not for automatic removal.
+
+What would improve it, in order of expected gain:
+- Audio for the whole library (ReccoBeats/Deezer cache filled by earlier sifts): the model
+  already uses it; the Dec 16 tables had it and show higher precision, but under a different
+  planting protocol, so the gain is not isolated (rerun with the cache filled to measure it).
+- Per-playlist calibration instead of one global rank: score each track against its own playlist's
+  distribution of scores (a playlist with many odd tracks should not crowd out the list).
+- A learned destination ranker trained on the library itself (the model's `ranked` list is right
+  at top-1 only about half the time); related-artist/co-occurrence signals as extra tokens.
+- Real labels: tracks the user removes or moves in the app are the ground truth that planting
+  only approximates.
