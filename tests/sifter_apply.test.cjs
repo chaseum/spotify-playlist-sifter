@@ -137,3 +137,21 @@ test("a sign-out partway says what was copied and where, and asks to sign in aga
   );
   assert.equal(hidden, 1);
 });
+
+test("a sign-out after another error does not claim the rest were not copied", async () => {
+  let status;
+  await run({
+    apiSiftApply: async () => ({
+      copied: [],
+      createdPlaylists: [],
+      errors: [{ message: "Spotify is temporarily unavailable." }, { message: "Not authorized." }],
+      signedOut: true,
+    }),
+    sifterState: { excludedPlaylistIds: new Set(), suggestions: [] },
+    toInteger: (value, fallback) => (Number.isFinite(value) ? value : fallback),
+    setSifterApplyStatus: message => { status = message; },
+    hideElement: () => {},
+  });
+  assert.match(status, /Copied 0 tracks\. Other errors came first, so some of the rest may have been added too\. Check your playlists\./);
+  assert.doesNotMatch(status, /were not copied/);
+});
