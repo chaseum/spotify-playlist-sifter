@@ -410,3 +410,34 @@ test("unticking a new-playlist row, singly or in bulk, clears the destination it
   box.on.change();
   assert.deepEqual([select.value, box.checked, box.disabled], ["", false, true]);
 });
+
+async function scrolledAfterPreview({ selectedAfter, reduceMotion = false }) {
+  const calls = [];
+  const noop = () => {};
+  const context = {
+    playlistItemsState: { selectedPlaylistId: "a" },
+    sifterState: { excludedPlaylistIds: new Set(), sourcePlaylistId: "" },
+    document: { getElementById: () => null },
+    matchMedia: () => ({ matches: reduceMotion }),
+    sifterSuggestionsElement: { scrollIntoView: (o) => calls.push(o) },
+    sifterProgressElement: null, sifterApplyButton: null,
+    isPlaylistSelected: () => true, getSelectedPlaylistName: () => "A",
+    setSifterBusy: noop, setSifterStatus: noop, setSifterApplyStatus: noop, showElement: noop, hideElement: noop,
+    renderSifterSuggestions: noop, renderSifterNewPlaylists: noop, isSelectableSuggestion: () => true,
+    apiSiftPreviewStream: async () => {
+      context.playlistItemsState.selectedPlaylistId = selectedAfter;
+      return { suggestions: [{}] };
+    },
+  };
+  await vm.runInNewContext(grab("function resetSifterState(") + "\n" + grab("function siftCoverageNote(") + "\n" + grab("async function previewSiftSuggestions()") + "\npreviewSiftSuggestions()", context);
+  return JSON.parse(JSON.stringify(calls));
+}
+
+test("a finished sift scrolls its results into view, without animation if the user prefers", async () => {
+  assert.deepEqual(await scrolledAfterPreview({ selectedAfter: "a" }), [{ behavior: "smooth", block: "start" }]);
+  assert.deepEqual(await scrolledAfterPreview({ selectedAfter: "a", reduceMotion: true }), [{ behavior: "auto", block: "start" }]);
+});
+
+test("a stale sift does not scroll", async () => {
+  assert.deepEqual(await scrolledAfterPreview({ selectedAfter: "b" }), []);
+});
