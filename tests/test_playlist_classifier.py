@@ -494,3 +494,29 @@ def test_excluding_the_best_playlist_does_not_push_the_track_into_a_poor_match()
     result = classify_playlist(source, others, excluded_playlist_ids=frozenset({"rock"}), sort_only=True)
 
     assert all(s["action"] != "copy_to_playlist" for s in result["suggestions"])
+
+
+def test_songs_that_fit_an_excluded_playlist_are_not_grouped_into_a_new_one() -> None:
+    (rock, jazz), _ = _library()
+    # More kept playlists, so a genre that fits none of them is not pulled toward one.
+    kept = [jazz] + [
+        PlaylistTracks(g, g, [_track(f"{g}{i}", {f"artist:{g}a": 3.0, f"genre:{g}": 2.0, f"album:{g}{i}": 1.0}) for i in range(30)])
+        for g in ("folk", "blues", "metal", "techno", "gospel")
+    ]
+    rock_songs = [_track(f"x{i}", {f"artist:band{i}": 3.0, "genre:rock": 2.0}) for i in range(3)]
+    polka_songs = [_track(f"p{i}", {f"artist:oompah{i}": 3.0, "genre:polka": 2.0}) for i in range(3)]
+    source = PlaylistTracks("src", "Mix", [*rock_songs, *polka_songs])
+
+    result = classify_playlist(
+        source, [rock, *kept], excluded_playlist_ids=frozenset({"rock"}), sort_only=True
+    )
+
+    by_uri = {s["trackUri"]: s for s in result["suggestions"]}
+    assert [(p["suggestedName"], len(p["trackUris"])) for p in result["newPlaylistSuggestions"]] == [("polka", 3)]
+    for uri in ("x0", "x1", "x2"):
+        assert by_uri[uri]["action"] == "no_strong_fit"
+        assert "Fits Rock, which you excluded." in by_uri[uri]["reasons"]
+    assert by_uri["p0"]["action"] == "create_new_playlist"
+    assert not any("excluded" in r for r in by_uri["p0"]["reasons"])
+    # Nothing excluded: unchanged, the rock songs are copied to Rock.
+    assert classify_playlist(source, [rock, *kept], sort_only=True)["suggestions"][0]["targetPlaylistId"] == "rock"
