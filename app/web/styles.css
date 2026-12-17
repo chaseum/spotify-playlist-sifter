@@ -44,4 +44,48 @@ h1 {
   #sifter-suggestions select {
     min-height: 40px;
   }
+  /* Rows become small cards so nothing needs a sideways swipe. Header stays for screen readers. */
+  #sifter-suggestions table,
+  #sifter-suggestions tbody {
+    display: block;
+  }
+
+  #sifter-suggestions tr:has(th) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #sifter-suggestions tr:not(:has(th)) {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "chk track track"
+      "chk target target"
+      "chk action conf"
+      "chk reasons reasons";
+    gap: 4px 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid #d1d5db;
+  }
+
+  #sifter-suggestions td {
+    min-width: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+
+  #sifter-suggestions td:nth-child(1) { grid-area: chk; }
+  #sifter-suggestions td:nth-child(2) { grid-area: track; min-width: 0; }
+  #sifter-suggestions td:nth-child(3) { grid-area: action; }
+  #sifter-suggestions td:nth-child(4) { grid-area: target; }
+  #sifter-suggestions td:nth-child(5) { grid-area: conf; }
+  #sifter-suggestions td:last-child { grid-area: reasons; min-width: 0; }
+
+  #sifter-suggestions select {
+    width: 100%;
+    max-width: 100%;
+  }
 }
