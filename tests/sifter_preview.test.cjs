@@ -284,6 +284,54 @@ test("the does-not-belong review starts nothing ticked, copies included", () => 
   assert.deepEqual(renderedBoxes(false), { copy_to_playlist: false, possible_outlier: false, keep: false });
 });
 
+test("a new-playlist row copies nowhere until another destination is picked", () => {
+  const made = [];
+  const el = () => {
+    const node = { children: [], dataset: {}, on: {}, setAttribute() {}, addEventListener(k, f) { this.on[k] = f; }, appendChild(c) { this.children.push(c); } };
+    made.push(node);
+    return node;
+  };
+  const context = {
+    sifterSuggestionsElement: el(),
+    sifterState: { sortOnly: true, suggestions: [{
+      trackUri: "t", action: "create_new_playlist", trackName: "T", targetPlaylistName: "Jazz", confidence: 96,
+      targetPlaylistId: null, alternatives: [{ playlistId: "p", playlistName: "P", fit: 0.2 }],
+    }] },
+    document: { createElement: el },
+    SIFTER_ACTION_LABELS: {},
+    buildSifterToolbar: el,
+    isSelectableSuggestion: () => true,
+  };
+  vm.runInNewContext(grab("function renderSifterSuggestions(") + "\nrenderSifterSuggestions()", context);
+  const box = made.find((n) => n.type === "checkbox");
+  const select = made.find((n) => n.dataset.role === "sifter-target");
+  assert.deepEqual(select.children.map((o) => [o.value, o.selected]), [["", true], ["p", false]]);
+  assert.deepEqual([box.disabled, box.checked], [true, false]);
+  select.value = "p";
+  select.on.change();
+  assert.deepEqual([box.disabled, box.checked], [false, true]);
+  select.value = "";
+  select.on.change();
+  assert.deepEqual([box.disabled, box.checked], [true, false]);
+});
+
+test("a track sent to an existing playlist leaves its suggested new playlist", () => {
+  const context = {
+    toInteger: Number,
+    sifterState: {
+      sourcePlaylistId: "src",
+      suggestions: [{ trackUri: "a" }, { trackUri: "b" }],
+      newPlaylistSuggestions: [{ suggestedName: "Jazz", trackUris: ["a", "b"] }],
+    },
+    sifterSuggestionsElement: { querySelectorAll: (q) => q.startsWith("input")
+      ? [{ dataset: { trackUri: "a" } }] : [{ dataset: { trackUri: "a" }, value: "p" }] },
+    sifterNewPlaylistsElement: { querySelectorAll: () => [{ dataset: { newPlaylistIndex: "0" } }] },
+  };
+  const payload = vm.runInNewContext(grab("function collectSifterApplyPayload(") + "\ncollectSifterApplyPayload()", context);
+  assert.deepEqual(JSON.parse(JSON.stringify([payload.copies, payload.newPlaylists[0].trackUris])),
+    [[{ trackUri: "a", targetPlaylistId: "p" }], ["b"]]);
+});
+
 test("a preview remembers whether it was a mixed-playlist run", async () => {
   const context = {
     playlistItemsState: { selectedPlaylistId: "a" },

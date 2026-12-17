@@ -1740,17 +1740,28 @@ function renderSifterSuggestions() {
       targetSelect.dataset.trackUri = suggestion.trackUri;
       targetSelect.dataset.role = "sifter-target";
       targetSelect.setAttribute("aria-label", `Target playlist for ${suggestion.trackName}`);
+      const isNewGroup = suggestion.action === "create_new_playlist";
+      if (isNewGroup) {
+        // The new playlist is created from its own box below, so this row has nothing to copy yet.
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = `New playlist: ${suggestion.targetPlaylistName} (tick below)`;
+        option.selected = true;
+        targetSelect.appendChild(option);
+        rowCheckbox.disabled = true;
+      }
       for (const alternative of alternatives) {
         const option = document.createElement("option");
         option.value = alternative.playlistId;
         option.textContent = `${alternative.playlistName} (${Math.round(alternative.fit * 100)}%)`;
-        option.selected = alternative.playlistId === suggestion.targetPlaylistId;
+        option.selected = !isNewGroup && alternative.playlistId === suggestion.targetPlaylistId;
         // No target yet: the first (best) option stays selected.
         targetSelect.appendChild(option);
       }
       // Picking a destination means "copy it there": no second tap on the tick box.
       targetSelect.addEventListener("change", () => {
-        if (rowCheckbox) rowCheckbox.checked = true;
+        rowCheckbox.disabled = !targetSelect.value;
+        rowCheckbox.checked = Boolean(targetSelect.value);
       });
       targetCell.appendChild(targetSelect);
     } else {
@@ -1929,16 +1940,19 @@ function collectSifterApplyPayload() {
     }
   }
 
+  // A track sent to an existing playlist by hand leaves its suggested new playlist.
+  const copiedUris = new Set(copies.map((copy) => copy.trackUri));
   const newPlaylists = [];
   const newPlaylistCheckboxes = sifterNewPlaylistsElement
     ? sifterNewPlaylistsElement.querySelectorAll('input[data-role="sifter-new-playlist"]:checked')
     : [];
   for (const checkbox of newPlaylistCheckboxes) {
     const suggestion = sifterState.newPlaylistSuggestions[toInteger(checkbox.dataset.newPlaylistIndex, -1)];
-    if (suggestion) {
+    const trackUris = suggestion ? suggestion.trackUris.filter((uri) => !copiedUris.has(uri)) : [];
+    if (trackUris.length > 0) {
       newPlaylists.push({
         name: suggestion.suggestedName,
-        trackUris: suggestion.trackUris,
+        trackUris,
         public: false,
       });
     }
