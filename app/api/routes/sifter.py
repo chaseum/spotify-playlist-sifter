@@ -410,8 +410,8 @@ def _clean_uris(uris: list[str]) -> list[str]:
 
 def _add_in_chunks(
     session_id: str, playlist_id: str, uris: list[str]
-) -> tuple[list[str], int, str | None]:
-    """Return (snapshot IDs, tracks added, error) so earlier chunks stay counted."""
+) -> tuple[list[str], int, str | None, bool]:
+    """Return (snapshot IDs, tracks added, error, signed out) so earlier chunks stay counted."""
     snapshot_ids: list[str] = []
     added = 0
     # Spotify cannot add local files, and one bad URI fails the whole batch of 100.
@@ -431,17 +431,16 @@ def _add_in_chunks(
                 uris=chunk,
             )
         except SpotifyClientError as exc:
-            if exc.auth_error:
-                raise _http_error(exc) from exc
+            # A refused write (401) was not applied, so the failed chunk is not counted.
             message = f"{exc.message.rstrip('.')}. Copied {added} of {len(uris)} tracks."
             if exc.status_code >= 500:  # the add may have gone through before the reply was lost
                 message += " Some of the others may have been added too, so check the playlist before trying again."
-            return snapshot_ids, added, f"{message} {skipped}" if skipped else message
+            return snapshot_ids, added, f"{message} {skipped}" if skipped else message, exc.auth_error
         added += len(chunk)
         snapshot_id = response.get("snapshot_id")
         if isinstance(snapshot_id, str) and snapshot_id:
             snapshot_ids.append(snapshot_id)
-    return snapshot_ids, added, skipped
+    return snapshot_ids, added, skipped, False
 
 
 @router.post("/api/sift/apply")
@@ -455,6 +454,7 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     copied: list[dict] = []
     created_playlists: list[dict] = []
     errors: list[dict] = []
+    signed_out = False  # sign-in ended partway: stop writing and report what was done
 
     uris_by_target: dict[str, list[str]] = {}
     for copy_item in payload.copies:
@@ -474,7 +474,7 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
 
     for target_id, uris in uris_by_target.items():
         clean_uris = _clean_uris(uris)
-        snapshot_ids, added, error = _add_in_chunks(session_id, target_id, clean_uris)
+        snapshot_ids, added, error, signed_out = _add_in_chunks(session_id, target_id, clean_uris)
         if error is not None:
             errors.append({"targetPlaylistId": target_id, "message": error})
         if added:
@@ -485,8 +485,10 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
                     "snapshotIds": snapshot_ids,
                 }
             )
+        if signed_out:
+            break
 
-    for new_playlist in payload.newPlaylists:
+    for new_playlist in [] if signed_out else payload.newPlaylists:
         name = new_playlist.name.strip()
         clean_uris = _clean_uris(new_playlist.trackUris)
         local_count = sum(uri.startswith("spotify:local:") for uri in clean_uris)
@@ -521,12 +523,13 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
                 )
                 continue
         except SpotifyClientError as exc:
-            if exc.auth_error:
-                raise _http_error(exc) from exc
             errors.append({"name": name, "message": exc.message})
+            signed_out = exc.auth_error
+            if signed_out:
+                break
             continue
         # The playlist exists from here on, so report it even if adding fails.
-        snapshot_ids, added, error = _add_in_chunks(session_id, created_id, clean_uris)
+        snapshot_ids, added, error, signed_out = _add_in_chunks(session_id, created_id, clean_uris)
         if error is not None:
             errors.append({"name": name, "message": error})
         created_playlists.append(
@@ -537,5 +540,12 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
                 "snapshotIds": snapshot_ids,
             }
         )
+        if signed_out:
+            break
 
-    return {"copied": copied, "createdPlaylists": created_playlists, "errors": errors}
+    return {
+        "copied": copied,
+        "createdPlaylists": created_playlists,
+        "errors": errors,
+        "signedOut": signed_out,
+    }

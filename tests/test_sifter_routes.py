@@ -772,3 +772,59 @@ def test_sift_apply_refresh_outage_keeps_counts_of_copied_tracks(monkeypatch) ->
     payload = response.json()
     assert payload["copied"][0]["addedTrackCount"] == 100
     assert "Copied 100 of 150 tracks." in payload["errors"][0]["message"]
+
+
+def test_sift_apply_sign_out_midway_keeps_counts_and_stops_writing(monkeypatch) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_add_items(session_id, playlist_id, uris):
+        calls.append((playlist_id, uris[0]))
+        if playlist_id == "b" and uris[0] != "spotify:track:0":
+            raise SpotifyClientError(status_code=401, message="Not authorized", auth_error=True)
+        return {"snapshot_id": "snap"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add_items)
+    uris = [f"spotify:track:{index}" for index in range(150)]
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [{"trackUri": "spotify:track:x", "targetPlaylistId": "a"}]
+            + [{"trackUri": u, "targetPlaylistId": "b"} for u in uris]
+            + [{"trackUri": "spotify:track:y", "targetPlaylistId": "c"}],
+            "newPlaylists": [{"name": "new", "trackUris": ["spotify:track:z"]}],
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["signedOut"] is True
+    assert [(c["targetPlaylistId"], c["addedTrackCount"]) for c in payload["copied"]] == [("a", 1), ("b", 100)]
+    assert payload["createdPlaylists"] == []
+    assert payload["errors"][0]["message"] == "Not authorized. Copied 100 of 150 tracks."
+    assert [c[0] for c in calls] == ["a", "b", "b"]  # nothing retried, c and the new playlist untouched
+
+
+def test_sift_apply_sign_out_when_creating_a_playlist_reports_earlier_copies(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sifter_route, "add_items_to_playlist_for_session", lambda **kw: {"snapshot_id": "s"}
+    )
+
+    def refused(**kw):
+        raise SpotifyClientError(status_code=401, message="Not authorized", auth_error=True)
+
+    monkeypatch.setattr(sifter_route, "create_my_playlist_for_session", refused)
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [{"trackUri": "spotify:track:x", "targetPlaylistId": "a"}],
+            "newPlaylists": [{"name": "new", "trackUris": ["spotify:track:z"]}],
+        },
+    )
+    payload = response.json()
+    assert response.status_code == 200 and payload["signedOut"] is True
+    assert payload["copied"][0]["addedTrackCount"] == 1
