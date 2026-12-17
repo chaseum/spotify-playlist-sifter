@@ -74,13 +74,16 @@ test("a playlist list already on screen is requested again after a create", asyn
   assert.equal(searches, 1);
 });
 
-test("a lost response after asking for a new playlist drops the cached list", async () => {
+test("a lost response after asking for a new playlist reloads the list", async () => {
+  let searches = 0;
   const context = await run({
     collectSifterApplyPayload: () => ({ copies: [], newPlaylists: [{ name: "new" }] }),
     apiSiftApply: async () => { throw new Error("Failed to fetch"); },
     allPlaylistsCache: [{ id: "old" }],
+    searchPlaylists: () => { searches++; },
   });
   assert.equal(context.allPlaylistsCache, null);
+  assert.equal(searches, 1);
 });
 
 test("Select 80%+ says so when no row reaches 80%", () => {
@@ -165,4 +168,19 @@ test("a sign-out after another error does not claim the rest were not copied", a
   });
   assert.match(status, /Copied 0 tracks\. Other errors came first, so some of the rest may have been added too\. Check your playlists\./);
   assert.doesNotMatch(status, /were not copied/);
+});
+
+test("a sign-out before any copy says nothing was copied", async () => {
+  let status;
+  await run({
+    apiSiftApply: async () => ({ copied: [], createdPlaylists: [], errors: [{ message: "Not authorized." }], signedOut: true }),
+    sifterState: { excludedPlaylistIds: new Set(), suggestions: [] },
+    toInteger: (value, fallback) => (Number.isFinite(value) ? value : fallback),
+    setSifterApplyStatus: message => { status = message; },
+    hideElement: () => {},
+  });
+  assert.equal(
+    status,
+    "Your Spotify sign-in ended. Nothing was copied. Sign in again, then run Sift again. It skips tracks a playlist already has.",
+  );
 });
