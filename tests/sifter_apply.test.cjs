@@ -71,3 +71,27 @@ test("a lost response after asking for a new playlist drops the cached list", as
   });
   assert.equal(context.allPlaylistsCache, null);
 });
+
+test("Select 80%+ says so when no row reaches 80%", () => {
+  const box = (uri) => ({ checked: true, dataset: { trackUri: uri } });
+  const boxes = [box("a"), box("b")];
+  let status = "unset";
+  const button = () => ({ addEventListener(_, fn) { this.click = fn; } });
+  const made = [];
+  const context = {
+    sifterState: { suggestions: [{ action: "copy_to_playlist", trackUri: "a", confidence: 70 }, { action: "copy_to_playlist", trackUri: "b", confidence: 79 }] },
+    sifterSuggestionsElement: { querySelectorAll: () => boxes },
+    toInteger: Number,
+    setSifterApplyStatus: (m) => { status = m; },
+    SIFTER_ACTION_LABELS: {},
+    document: { createElement: () => { const b = button(); made.push(b); b.appendChild = () => {}; return b; } },
+  };
+  const grab = (head) => { const i = app.indexOf(head); return app.slice(i, app.indexOf("\n}", i) + 2); };
+  vm.runInNewContext(grab("function setSifterCheckboxes(") + "\n" + grab("function buildSifterToolbar(") + "\nbuildSifterToolbar([])", context);
+  made[made.length - 1].click();
+  assert.match(status, /No suggestions reach 80%/);
+  assert.deepEqual(boxes.map(b => b.checked), [false, false]);
+  sifterTick: { context.sifterState.suggestions[0].confidence = 85; made[made.length - 1].click(); }
+  assert.equal(status, "");
+  assert.deepEqual(boxes.map(b => b.checked), [true, false]);
+});
