@@ -668,3 +668,32 @@ def test_sift_apply_error_says_how_many_tracks_were_not_copied(monkeypatch) -> N
     assert payload["errors"][0]["message"] == (
         "Spotify failed. 100 of 250 tracks were copied. The other 150 were not."
     )
+
+
+def test_sift_apply_leaves_local_files_out_and_says_so(monkeypatch) -> None:
+    sent: list[list[str]] = []
+
+    def fake_add_items(session_id, playlist_id, uris):
+        sent.append(uris)
+        return {"snapshot_id": "snap-1"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add_items)
+
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src",
+            "copies": [
+                {"trackUri": "spotify:track:a", "targetPlaylistId": "t"},
+                {"trackUri": "spotify:local:Artist:Album:Song:200", "targetPlaylistId": "t"},
+            ],
+        },
+    )
+
+    payload = response.json()
+    assert sent == [["spotify:track:a"]]
+    assert payload["copied"][0]["addedTrackCount"] == 1
+    assert payload["errors"][0]["message"] == (
+        "1 local file was not copied. Spotify cannot add local files."
+    )
