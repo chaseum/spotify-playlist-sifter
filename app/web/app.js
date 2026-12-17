@@ -1973,10 +1973,8 @@ async function applySifterSuggestions() {
     const parts = [`Copied ${plural(copiedCount, "track")}.`];
     if (createdCount > 0) {
       allPlaylistsCache = null;
-      // A list requested before the create lacks the new playlist; load it again.
-      if (playlistState.loading) {
-        void searchPlaylists();
-      }
+      // The list on screen, loading or not, lacks the new playlist; load it again.
+      void searchPlaylists();
       parts.push(`Created ${plural(createdCount, "new playlist")}.`);
     }
     if (errorCount > 0) {
