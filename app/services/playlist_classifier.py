@@ -381,6 +381,7 @@ def classify_playlist(
     # after the rows are normalized, so their share is not handed to the other playlists.
     excluded = np.array([playlist.playlist_id in excluded_playlist_ids for playlist in playlists])
     excluded[0] = False
+    excluded_fits = np.where(excluded, probabilities, 0.0)
     probabilities[:, excluded] = 0.0
     closed = no_topic | excluded
 
@@ -437,7 +438,12 @@ def classify_playlist(
         # A track with a plausible existing playlist stays up for review; only the ones
         # nothing fits are grouped into new playlists.
         if suggestion["action"] == "no_strong_fit" and suggestion["bestOtherFit"] < WEAK_OTHER_FIT:
-            unmatched.append((track, vector))
+            home = int(excluded_fits[row].argmax())
+            if has_identity and excluded_fits[row, home] >= WEAK_OTHER_FIT:
+                # It belongs in a playlist the user excluded: not a reason for a new one.
+                suggestion["reasons"].append(f"Fits {playlists[home].name}, which you excluded.")
+            else:
+                unmatched.append((track, vector))
 
     return {
         "sourcePlaylistId": source.playlist_id,
