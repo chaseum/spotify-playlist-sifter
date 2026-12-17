@@ -97,3 +97,20 @@ test("Select 80%+ says so when no row reaches 80%", () => {
   assert.equal(status, "Copied 3 tracks.");
   assert.deepEqual(boxes.map(b => b.checked), [true, false]);
 });
+
+test("tracks put into a new playlist are counted, and one error is not plural", async () => {
+  let status;
+  await run({
+    apiSiftApply: async () => ({
+      copied: [{ addedTrackCount: 2 }],
+      createdPlaylists: [{ addedTrackCount: 100 }],
+      errors: [{ message: "Spotify is temporarily unavailable. Copied 100 of 250 tracks." }],
+    }),
+    toInteger: (value, fallback) => (Number.isFinite(value) ? value : fallback),
+    setSifterApplyStatus: message => { status = message; },
+  });
+  assert.equal(
+    status,
+    "Copied 102 tracks. Created 1 new playlist. 1 error (first: Spotify is temporarily unavailable. Copied 100 of 250 tracks).",
+  );
+});

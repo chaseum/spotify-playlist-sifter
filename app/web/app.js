@@ -1955,23 +1955,28 @@ async function applySifterSuggestions() {
   setSifterApplyStatus("Applying suggestions...");
   try {
     const result = await apiSiftApply(payload);
-    const copiedCount = Array.isArray(result.copied)
-      ? result.copied.reduce((sum, entry) => sum + toInteger(entry.addedTrackCount, 0), 0)
-      : 0;
-    const createdCount = Array.isArray(result.createdPlaylists) ? result.createdPlaylists.length : 0;
+    const created = Array.isArray(result.createdPlaylists) ? result.createdPlaylists : [];
+    // Tracks put into new playlists count as copied, even when the playlist was only partly filled.
+    const copiedCount = [...(Array.isArray(result.copied) ? result.copied : []), ...created].reduce(
+      (sum, entry) => sum + toInteger(entry.addedTrackCount, 0),
+      0,
+    );
+    const createdCount = created.length;
     const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
-    const parts = [`Copied ${copiedCount} tracks.`];
+    const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+    const parts = [`Copied ${plural(copiedCount, "track")}.`];
     if (createdCount > 0) {
       allPlaylistsCache = null;
       // A list requested before the create lacks the new playlist; load it again.
       if (playlistState.loading) {
         void searchPlaylists();
       }
-      parts.push(`Created ${createdCount} new playlists.`);
+      parts.push(`Created ${plural(createdCount, "new playlist")}.`);
     }
     if (errorCount > 0) {
       const firstError = result.errors[0];
-      parts.push(`${errorCount} errors (first: ${firstError && firstError.message ? firstError.message : "unknown"}).`);
+      const firstMessage = firstError && firstError.message ? String(firstError.message).replace(/\.$/, "") : "unknown";
+      parts.push(`${plural(errorCount, "error")} (first: ${firstMessage}).`);
     }
     setSifterApplyStatus(parts.join(" "));
     hideElement(sifterApplyButton); // a second click would add every track again
