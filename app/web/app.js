@@ -1659,7 +1659,7 @@ function buildSifterToolbar(suggestions) {
     ["Select none", () => setSifterCheckboxes(() => false)],
     ["Select 80%+ confidence", () => {
       const ticked = setSifterCheckboxes((confidence) => confidence >= 80);
-      setSifterApplyStatus(ticked ? "" : "No suggestions reach 80% confidence.");
+      if (!ticked) setSifterApplyStatus("No suggestions reach 80% confidence.");
     }],
   ];
   for (const [label, handler] of buttons) {
@@ -1993,7 +1993,11 @@ async function applySifterSuggestions() {
 
 // Results belong to the mode they were made in: drop them like a source change does.
 document.getElementById("sifter-sort-only")?.addEventListener("change", () => {
+  if (!sifterState.pendingPreview && !sifterState.sourcePlaylistId) return;
+  // Keep the result of an apply, which may warn that tracks were already copied.
+  const applyStatus = sifterApplyStatusElement?.textContent || "";
   resetSifterState();
+  setSifterApplyStatus(applyStatus);
   setSifterStatus("Mode changed. Run Sift again.");
 });
 if (sifterAnalyzeButton) {

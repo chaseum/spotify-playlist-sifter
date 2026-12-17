@@ -294,8 +294,8 @@ test("a preview remembers whether it was a mixed-playlist run", async () => {
 });
 
 test("changing the mixed-playlist mode clears old results and hides Apply", () => {
-  const calls = [];
   const apply = { hidden: false };
+  const applyStatus = { textContent: "Some tracks may already be copied." };
   const sifterState = { sourcePlaylistId: "a", suggestions: [{}], newPlaylistSuggestions: [{}], excludedPlaylistIds: new Set() };
   let status = "";
   let onChange;
@@ -306,7 +306,8 @@ test("changing the mixed-playlist mode clears old results and hides Apply", () =
     sifterProgressElement: null, sifterAnalysisElement: null, sifterSuggestionsElement: null, sifterNewPlaylistsElement: null,
     setSifterBusy: () => {},
     setSifterStatus: (m) => { status = m; },
-    setSifterApplyStatus: () => {},
+    sifterApplyStatusElement: applyStatus,
+    setSifterApplyStatus: (m) => { applyStatus.textContent = m; },
     hideElement: (el) => { if (el === apply) apply.hidden = true; },
   };
   const start = app.indexOf('document.getElementById("sifter-sort-only")?.addEventListener');
@@ -317,4 +318,8 @@ test("changing the mixed-playlist mode clears old results and hides Apply", () =
   assert.equal(sifterState.sourcePlaylistId, "");
   assert.equal(apply.hidden, true);
   assert.match(status, /Run Sift again/);
+  assert.match(applyStatus.textContent, /already be copied/);
+  status = "";
+  onChange(); // nothing on screen now, so nothing to say
+  assert.equal(status, "");
 });
