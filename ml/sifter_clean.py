@@ -20,10 +20,11 @@ from typing import Any
 
 import numpy as np
 
-from app.services.playlist_classifier import ( NO_TOPIC_NAMES,
+from app.services.playlist_classifier import (
     IDENTITY_PREFIXES,
     NO_TOPIC_MAX_COHERENCE,
     NO_TOPIC_MIN_TRACKS,
+    NO_TOPIC_NAMES,
     NON_TASTE_PREFIXES,
 )
 from app.services.playlist_model import membership_probabilities, playlist_coherence
