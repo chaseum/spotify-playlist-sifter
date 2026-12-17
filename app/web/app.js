@@ -1997,8 +1997,9 @@ async function applySifterSuggestions() {
         ...created.map((entry) => ({ name: entry.name, count: entry.addedTrackCount })),
       ].map(({ name, count }) => `${name} (${toInteger(count, 0)})`);
       parts.length = 0;
+      const nothing = copiedCount === 0 && created.length === 0 && errorCount <= 1;
       parts.push(
-        `Your Spotify sign-in ended. Copied ${plural(copiedCount, "track")}${where.length ? ` to ${where.join(", ")}` : ""}. ${
+        nothing ? "Your Spotify sign-in ended. Nothing was copied." : `Your Spotify sign-in ended. Copied ${plural(copiedCount, "track")}${where.length ? ` to ${where.join(", ")}` : ""}. ${
           errorCount > 1
             ? "Other errors came first, so some of the rest may have been added too. Check your playlists."
             : "The rest were not copied."
@@ -2012,9 +2013,7 @@ async function applySifterSuggestions() {
     // The server may have created a playlist before the reply was lost.
     if (payload.newPlaylists.length > 0) {
       allPlaylistsCache = null;
-      if (playlistState.loading) {
-        void searchPlaylists();
-      }
+      void searchPlaylists();
     }
     const reason = error && typeof error.message === "string" && error.message ? error.message : "Apply failed.";
     setSifterApplyStatus(`${reason} Some tracks may already be copied. Check your playlists before running Sift again.`);
