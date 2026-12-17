@@ -167,3 +167,21 @@ def test_build_playlist_analysis_shape_without_lastfm(monkeypatch, tmp_path) -> 
         "requestsMade": 0,
         "failures": 0,
     }
+
+
+def test_fetch_all_playlist_items_reads_a_long_playlist_to_the_end(monkeypatch) -> None:
+    import app.services.playlist_analysis as pa
+
+    total = 1230
+    calls: list[int] = []
+
+    def fake_page(session_id, playlist_id, limit, offset):
+        calls.append(offset)
+        return {"items": [{"n": i} for i in range(offset, min(offset + limit, total))], "total": total}
+
+    monkeypatch.setattr(pa, "get_playlist_items_for_session", fake_page)
+
+    assert len(pa.fetch_all_playlist_items("s", "p", max_items=None)) == total
+    assert len(calls) == 25
+    # Comparison playlists stay capped to bound the cost of a sift.
+    assert len(pa.fetch_all_playlist_items("s", "p")) == pa.MAX_ITEMS_PER_PLAYLIST
