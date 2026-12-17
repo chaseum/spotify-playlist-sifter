@@ -212,5 +212,5 @@ test("a retry passes back the playlist a failed try created, and the exclusions 
   };
   sent = vm.runInNewContext(collect + "\ncollectSifterApplyPayload()", context);
   assert.equal(sent.newPlaylists[0].existingPlaylistId, "p1");
-  assert.deepEqual(sent.excludedPlaylistIds, ["x"]);
+  assert.equal(JSON.stringify(sent.excludedPlaylistIds), "[\"x\"]");
 });
