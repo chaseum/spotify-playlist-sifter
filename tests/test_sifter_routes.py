@@ -1206,3 +1206,79 @@ def test_sift_apply_retry_memory_is_not_renewed_by_each_retry(monkeypatch, clean
     failing.clear()
     _post_apply(body)
     assert calls == ["A", "B", "B", "A", "B"]
+
+
+def _stub_writes(monkeypatch, fail_on=()):
+    log = {"adds": [], "creates": 0}
+
+    def add(session_id, playlist_id, uris):
+        n = len(log["adds"])
+        log["adds"].append((playlist_id, list(uris)))
+        if n in fail_on:
+            raise SpotifyClientError(429, "boom")
+        return {"snapshot_id": f"s{n}"}
+
+    def create(**kwargs):
+        log["creates"] += 1
+        return {"id": f"new{log['creates']}"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", add)
+    monkeypatch.setattr(sifter_route, "create_my_playlist_for_session", create)
+    return log
+
+
+def _track_uris(n, prefix="t"):
+    return [f"spotify:track:{prefix}{i}" for i in range(n)]
+
+
+def test_sift_apply_retry_without_existing_id_reuses_the_new_playlist(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={1})
+    body = {"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(150)}]}
+    assert _post_apply(body).json()["createdPlaylists"][0]["addedTrackCount"] == 100
+    r = _post_apply(body).json()  # e.g. after a page reload: no existingPlaylistId
+    assert log["creates"] == 1
+    assert r["createdPlaylists"][0]["addedTrackCount"] == 150 and not r["errors"]
+
+
+def test_sift_apply_remembers_a_new_playlist_whose_first_add_failed(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={0})
+    body = {"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(5)}]}
+    _post_apply(body)
+    r = _post_apply(body).json()
+    assert log["creates"] == 1 and r["createdPlaylists"][0]["addedTrackCount"] == 5
+
+
+def test_sift_apply_retry_progress_renews_the_retry_memory(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={1, 2, 4})
+    clock = [1000.0]
+    monkeypatch.setattr(sifter_route.time, "monotonic", lambda: clock[0])
+    body = {"sourcePlaylistId": "src", "copies": [
+        {"trackUri": u, "targetPlaylistId": "T"} for u in _track_uris(250)]}
+    _post_apply(body)  # 100 added, then the second chunk fails
+    clock[0] += 29 * 60
+    _post_apply(body)  # fails again at once: adds nothing, must not renew
+    clock[0] += 60
+    _post_apply(body)  # adds the second chunk (progress), fails on the third
+    clock[0] += 29 * 60  # 59 min after the first try, 29 after the last progress
+    r = _post_apply(body).json()
+    assert r["copied"][0]["addedTrackCount"] == 250
+    assert len(log["adds"][-1][1]) == 50  # only the missing tracks, not a restart
+
+
+def test_sift_apply_two_new_playlists_sharing_an_existing_id_is_rejected(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch)
+    body = {"sourcePlaylistId": "src", "newPlaylists": [
+        {"name": "A", "trackUris": _track_uris(5), "existingPlaylistId": "p1"},
+        {"name": "A", "trackUris": _track_uris(5, "z"), "existingPlaylistId": " p1"}]}
+    assert _post_apply(body).status_code == 400
+    assert log["adds"] == []
+
+
+def test_sift_apply_strips_excluded_playlist_ids(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch)
+    body = {"sourcePlaylistId": "src", "excludedPlaylistIds": [" T", " P "],
+            "copies": [{"trackUri": "spotify:track:a", "targetPlaylistId": "T"}],
+            "newPlaylists": [{"name": "N", "trackUris": _track_uris(2), "existingPlaylistId": "P"}]}
+    r = _post_apply(body).json()
+    assert log["adds"] == [] and log["creates"] == 0
+    assert len(r["errors"]) == 2 and not r["copied"] and not r["createdPlaylists"]

@@ -1965,16 +1965,21 @@ function collectSifterApplyPayload() {
   const newPlaylistCheckboxes = sifterNewPlaylistsElement
     ? sifterNewPlaylistsElement.querySelectorAll('input[data-role="sifter-new-playlist"]:checked')
     : [];
+  const usedFailedIds = new Set();
   for (const checkbox of newPlaylistCheckboxes) {
     const suggestion = sifterState.newPlaylistSuggestions[toInteger(checkbox.dataset.newPlaylistIndex, -1)];
     const trackUris = suggestion ? suggestion.trackUris.filter((uri) => !copiedUris.has(uri)) : [];
     if (trackUris.length > 0) {
+      // Same-name suggestions share a stored id; the server rejects a shared id, and remembers the playlist itself.
+      const failedId = sifterState.failedNewPlaylistIds?.get(suggestion.suggestedName);
+      const existingPlaylistId = failedId && !usedFailedIds.has(failedId) ? failedId : undefined;
+      if (existingPlaylistId) usedFailedIds.add(existingPlaylistId);
       newPlaylists.push({
         name: suggestion.suggestedName,
         trackUris,
         public: false,
         // A first try that failed left this playlist behind: fill it, do not make another.
-        existingPlaylistId: sifterState.failedNewPlaylistIds?.get(suggestion.suggestedName),
+        existingPlaylistId,
       });
     }
   }
