@@ -242,3 +242,13 @@ test("a request the server refused before writing does not say tracks may be cop
   assert.match(status, /Nothing was copied/);
   assert.doesNotMatch(status, /may already be copied/);
 });
+
+test("a 409 (another run may be copying) does not say nothing was copied", async () => {
+  let status;
+  await run({
+    apiSiftApply: async () => { throw { status: 409, message: "This apply is already running. Wait for it to finish." }; },
+    setSifterApplyStatus: message => { status = message; },
+  });
+  assert.doesNotMatch(status, /Nothing was copied/);
+  assert.match(status, /may already be copied/);
+});

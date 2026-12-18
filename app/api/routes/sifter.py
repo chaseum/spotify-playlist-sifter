@@ -523,7 +523,7 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
         if key in _apply_in_flight or partial_key in _apply_in_flight:
             raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
         _apply_in_flight.update((key, partial_key))
-        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}, "names": {}, "uris": {}}))
+        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}, "names": {}, "uris": {}, "landed": set()}))
         size = _progress_size(done)
     try:
         result = _sift_apply(session_id, payload, done)
@@ -655,7 +655,8 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
         existing_id = done["ids"].get(index) or _strip(new_playlist.existingPlaylistId)
         if not existing_id:
             existing_id, landed = _reclaim(session_id, name, done)
-            clean_uris = [uri for uri in clean_uris if uri not in landed]
+            done["landed"].update(landed)
+        clean_uris = [uri for uri in clean_uris if uri not in done["landed"]]
         if existing_id and existing_id in excluded_ids:
             errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue

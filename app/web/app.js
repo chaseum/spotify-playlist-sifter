@@ -2076,8 +2076,8 @@ async function applySifterSuggestions() {
       void searchPlaylists();
     }
     const reason = error && typeof error.message === "string" && error.message ? error.message : "Apply failed.";
-    // 400, 409 and 422 are refused before the server writes anything.
-    const refused = error && [400, 409, 422].includes(error.status);
+    // 400 and 422 are refused before the server writes anything. 409 means another run may be copying now.
+    const refused = error && [400, 422].includes(error.status);
     setSifterApplyStatus(
       refused ? `${reason} Nothing was copied.` : `${reason} Some tracks may already be copied. Check your playlists before running Sift again.`,
     );
