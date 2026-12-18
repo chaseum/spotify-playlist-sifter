@@ -1321,6 +1321,17 @@ def test_sift_apply_reclaimed_playlist_skips_landed_tracks_not_a_count(monkeypat
     assert sorted(added) == sorted(uris[100:] + _track_uris(2, "x"))
 
 
+def test_sift_apply_landed_tracks_are_never_resent_after_a_second_failure(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={1, 2})
+    uris = _track_uris(150)
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris}]})  # 100 land, then fails
+    changed = {"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris[::-1] + _track_uris(2, "x")}]}
+    _post_apply(changed)  # reclaims by name, fails at once
+    _post_apply(changed)  # the same request again
+    sent = [u for n, (_, chunk) in enumerate(log["adds"]) if n not in {1, 2} for u in chunk]  # calls that succeeded
+    assert len(sent) == len(set(sent))
+
+
 def test_sift_apply_clean_apply_is_not_reused_by_a_later_same_name_create(monkeypatch, clean_apply_memory) -> None:
     log = _stub_writes(monkeypatch)
     _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(5)}]})
