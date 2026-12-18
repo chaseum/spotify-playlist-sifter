@@ -958,3 +958,73 @@ def test_sift_apply_refuses_excluded_existing_playlist_id(monkeypatch) -> None:
     body = response.json()
     assert body["createdPlaylists"] == []
     assert body["errors"][0]["message"] == sifter_route.EXCLUDED_MESSAGE
+
+
+def _flaky_add(monkeypatch, failing: set[str]):
+    calls: list[str] = []
+
+    def fake_add(session_id, playlist_id, uris):
+        calls.append(playlist_id)
+        if playlist_id in failing:
+            raise SpotifyClientError(status_code=429, message="Spotify is busy")
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    return calls
+
+
+def test_sift_apply_retry_skips_targets_that_already_succeeded(monkeypatch) -> None:
+    failing = {"B"}
+    calls = _flaky_add(monkeypatch, failing)
+    body = {
+        "sourcePlaylistId": "src-partial",
+        "copies": [
+            {"trackUri": "spotify:track:1", "targetPlaylistId": "A"},
+            {"trackUri": "spotify:track:2", "targetPlaylistId": "B"},
+        ],
+    }
+    first = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body).json()
+    assert calls == ["A", "B"] and len(first["errors"]) == 1
+    failing.clear()
+    second = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body).json()
+    assert calls == ["A", "B", "B"]
+    assert second["errors"] == []
+    assert sorted(c["targetPlaylistId"] for c in second["copied"]) == ["A", "B"]
+    assert sum(c["addedTrackCount"] for c in second["copied"]) == 2
+
+
+def test_sift_apply_retry_with_excluded_skip_and_failure_does_not_recopy(monkeypatch) -> None:
+    failing = {"B"}
+    calls = _flaky_add(monkeypatch, failing)
+    body = {
+        "sourcePlaylistId": "src-partial2",
+        "excludedPlaylistIds": ["X"],
+        "copies": [
+            {"trackUri": "spotify:track:1", "targetPlaylistId": "X"},
+            {"trackUri": "spotify:track:2", "targetPlaylistId": "A"},
+            {"trackUri": "spotify:track:3", "targetPlaylistId": "B"},
+        ],
+    }
+    client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body)
+    failing.clear()
+    second = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body).json()
+    assert calls == ["A", "B", "B"]
+    assert [e["message"] for e in second["errors"]] == [sifter_route.EXCLUDED_MESSAGE]
+    assert sorted(c["targetPlaylistId"] for c in second["copied"]) == ["A", "B"]
+
+
+def test_sift_apply_different_request_is_not_affected_by_earlier_partial(monkeypatch) -> None:
+    failing = {"B"}
+    calls = _flaky_add(monkeypatch, failing)
+    one = {"sourcePlaylistId": "src-partial3", "copies": [
+        {"trackUri": "spotify:track:1", "targetPlaylistId": "A"},
+        {"trackUri": "spotify:track:2", "targetPlaylistId": "B"},
+    ]}
+    other = {"sourcePlaylistId": "src-partial3", "copies": [
+        {"trackUri": "spotify:track:9", "targetPlaylistId": "A"},
+        {"trackUri": "spotify:track:2", "targetPlaylistId": "B"},
+    ]}
+    client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=one)
+    failing.clear()
+    client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=other)
+    assert calls == ["A", "B", "A", "B"]
