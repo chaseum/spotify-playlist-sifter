@@ -1260,9 +1260,10 @@ def test_sift_apply_retry_progress_renews_the_retry_memory(monkeypatch, clean_ap
     clock[0] += 60
     _post_apply(body)  # adds the second chunk (progress), fails on the third
     clock[0] += 29 * 60  # 59 min after the first try, 29 after the last progress
+    before = len(log["adds"])
     r = _post_apply(body).json()
     assert r["copied"][0]["addedTrackCount"] == 250
-    assert len(log["adds"][-1][1]) == 50  # only the missing tracks, not a restart
+    assert [len(u) for _, u in log["adds"][before:]] == [50]  # only the missing tracks, not a restart
 
 
 def test_sift_apply_two_new_playlists_sharing_an_existing_id_is_rejected(monkeypatch, clean_apply_memory) -> None:
