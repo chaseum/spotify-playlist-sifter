@@ -1177,3 +1177,32 @@ def test_sift_apply_retry_after_the_replay_window_still_skips_finished_targets(m
     monkeypatch.setattr(sifter_route.time, "monotonic", lambda: now + sifter_route.APPLY_REPLAY_SECONDS + 1)
     _post_apply(body)
     assert calls.count("A") == 1
+
+
+def test_sift_apply_same_choices_after_a_clean_success_apply_again(monkeypatch, clean_apply_memory) -> None:
+    calls = _flaky_add(monkeypatch, set())
+    body = {"sourcePlaylistId": "src-again", "copies": [{"trackUri": "spotify:track:1", "targetPlaylistId": "A"}]}
+    _post_apply(body)
+    now = time.monotonic()
+    monkeypatch.setattr(sifter_route.time, "monotonic", lambda: now + sifter_route.APPLY_REPLAY_SECONDS + 1)
+    _post_apply(body)
+    assert calls == ["A", "A"]
+
+
+def test_sift_apply_retry_memory_is_not_renewed_by_each_retry(monkeypatch, clean_apply_memory) -> None:
+    failing = {"B"}
+    calls = _flaky_add(monkeypatch, failing)
+    body = {"sourcePlaylistId": "src-renew", "copies": [
+        {"trackUri": "spotify:track:1", "targetPlaylistId": "A"},
+        {"trackUri": "spotify:track:2", "targetPlaylistId": "B"},
+    ]}
+    start = time.monotonic()
+    clock = [start]
+    monkeypatch.setattr(sifter_route.time, "monotonic", lambda: clock[0])
+    _post_apply(body)
+    clock[0] = start + sifter_route.APPLY_PARTIAL_SECONDS - 60
+    _post_apply(body)  # still failing; must not extend the first try's lifetime
+    clock[0] = start + sifter_route.APPLY_PARTIAL_SECONDS + 60
+    failing.clear()
+    _post_apply(body)
+    assert calls == ["A", "B", "B", "A", "B"]
