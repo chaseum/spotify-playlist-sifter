@@ -10,6 +10,6 @@ ml/**
 !ml/**/
 !ml/**/*.py
 ml/data/**
-.venv/
+.venv
 .venv-1/
 .claude/
