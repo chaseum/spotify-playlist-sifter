@@ -168,3 +168,46 @@ What would improve it, in order of expected gain:
   at top-1 only about half the time); related-artist/co-occurrence signals as extra tokens.
 - Real labels: tracks the user removes or moves in the app are the ground truth that planting
   only approximates.
+
+## Per-playlist calibration of the misfit score (Dec 17 2026) - negative result, no app change
+
+Same protocol as the section above (`ml/sifter_clean_untouched.py` planting, seeds 11/22/33/44/55,
+same flag rates, token-only model, same scores). The outside-share score of each entry was re-scored
+against the other entries of its own playlist, leave-one-out (the entry itself is left out of the
+playlist's statistics); playlists with fewer than 4 scored entries get score 0. Variants, all
+run once (no tuning on these seeds except the 0.05 spread floor, fixed before the run):
+- z: `(s - mean_others) / (std_others + 0.05)`
+- mad: `(s - median_others) / (1.4826 * MAD_others + 0.05)`
+- pct: share of the other entries of the playlist with a lower score (a per-playlist rank)
+
+Precision / recall, median over 5 seeds (per-seed range in the text below):
+
+| flag rate | current p / r | z p / r | mad p / r | pct p / r |
+|---|---|---|---|---|
+| 1% | .44 / .17 | .42 / .16 | .42 / .16 | .44 / .18 |
+| 2% | .37 / .30 | .28 / .23 | .24 / .20 | .39 / .33 |
+| 3% | .28 / .35 | .25 / .27 | .18 / .20 | .37 / .39 |
+| 5% | .20 / .40 | .19 / .40 | .13 / .24 | .24 / .47 |
+| 10% | .13 / .56 | .12 / .50 | .10 / .42 | .14 / .58 |
+
+Untouched-playlist entries flagged (current / z / mad / pct): 2%: .35 / .14 / .10 / .35 (these
+are shares of flags in untouched playlists; they drop for z and mad because those flags move to
+playlists with plants, but precision falls too, so the extra flags there are not the planted ones).
+
+Reading:
+- z and mad are worse than the current score at every rate from 2% (precision .37 -> .28 / .24 at
+  2%, recall lower in all but 5%/z). Standardising by a playlist's spread amplifies noise in small
+  or tight playlists (a few points of score decide the z value) and demotes real plants in loose ones.
+- pct beats the current score at 3% (.37 vs .28, higher in all 5 seeds) and 5% (.24 vs .20, all
+  5 seeds), is mixed at 1-2% (2%: higher in 4 of 5 seeds, 1%: 2 of 5), with recall equal or higher.
+  I do not count this as a clear win: a per-playlist rank is a per-playlist quota, and this
+  protocol plants a fixed 3% of each receiver, so a proportional quota fits the test by
+  construction. The "untouched flagged" share is unchanged (.35 at 2%), i.e. it still does not
+  tell clean from dirty playlists, which was the aim. A real playlist's misfits are not
+  proportional to its size, so the gain may not carry over; this needs real labels (tracks
+  the user removes in the app) to decide.
+- The app's cleaning check (`playlist_classifier` outlier rule) does not use `score_items`, so
+  nothing could be wired in without also adopting the artist-grouped second fit noted above.
+
+Decision: no app code change; the evaluation script and the score are unchanged. Open: per-playlist
+rank deserves a retest when real removal labels exist, and with audio in the cache.
