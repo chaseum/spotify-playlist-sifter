@@ -441,3 +441,10 @@ test("a finished sift scrolls its results into view, without animation if the us
 test("a stale sift does not scroll", async () => {
   assert.deepEqual(await scrolledAfterPreview({ selectedAfter: "b" }), []);
 });
+
+test("local-file tracks are not selectable, so they are never ticked or copied", () => {
+  const selectable = (s) => vm.runInNewContext(grab("function isSelectableSuggestion(") + "\nisSelectableSuggestion(s)", { s });
+  const alternatives = [{ playlistId: "p" }];
+  assert.equal(selectable({ trackUri: "spotify:track:1", alternatives }), true);
+  assert.equal(selectable({ trackUri: "spotify:local:A:B:C:1", alternatives }), false);
+});

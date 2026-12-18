@@ -1622,7 +1622,9 @@ function renderSifterAnalysis(analysis) {
 
 function isSelectableSuggestion(suggestion) {
   // Unsure tracks can still be routed by hand; only copy_to_playlist starts ticked.
+  // Spotify cannot add local files, so they get no tick box.
   return (
+    !String(suggestion.trackUri || "").startsWith("spotify:local:") &&
     Array.isArray(suggestion.alternatives) &&
     suggestion.alternatives.length > 0
   );
@@ -1783,7 +1785,10 @@ function renderSifterSuggestions() {
     row.appendChild(confidenceCell);
 
     const reasonsCell = document.createElement("td");
-    reasonsCell.textContent = Array.isArray(suggestion.reasons) ? suggestion.reasons.join(" ") : "";
+    reasonsCell.textContent = [
+      ...(Array.isArray(suggestion.reasons) ? suggestion.reasons : []),
+      ...(String(suggestion.trackUri || "").startsWith("spotify:local:") ? ["Local file: Spotify cannot add it, so it cannot be copied."] : []),
+    ].join(" ");
     row.appendChild(reasonsCell);
 
     table.appendChild(row);
