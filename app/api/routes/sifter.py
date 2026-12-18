@@ -79,6 +79,8 @@ APPLY_REPLAY_SECONDS = 60
 _apply_lock = threading.Lock()
 _apply_in_flight: set[str] = set()
 _apply_done: dict[str, tuple[float, dict]] = {}
+# Per request, what a failed try already finished, so a retry only does the rest.
+_apply_partial: dict[str, tuple[float, dict]] = {}
 EXCLUDED_MESSAGE = "This playlist is excluded, so nothing was copied to it"
 
 
@@ -495,18 +497,27 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     key = f"{session_id}:{payload.model_dump_json()}"
     with _apply_lock:
         now = time.monotonic()
-        for old in [k for k, (at, _) in _apply_done.items() if now - at > APPLY_REPLAY_SECONDS]:
-            del _apply_done[old]
+        for memory in (_apply_done, _apply_partial):
+            for old in [k for k, (at, _) in memory.items() if now - at > APPLY_REPLAY_SECONDS]:
+                del memory[old]
         if key in _apply_done:
             return _apply_done[key][1]
         if key in _apply_in_flight:
             raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
         _apply_in_flight.add(key)
+        # A retry carries existingPlaylistId from the failed try, so leave it out of the key.
+        bare = payload.model_copy(
+            update={"newPlaylists": [p.model_copy(update={"existingPlaylistId": None}) for p in payload.newPlaylists]}
+        )
+        partial_key = f"{session_id}:{bare.model_dump_json()}"
+        done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}}))[1]
     try:
-        result = _sift_apply(session_id, payload)
+        result = _sift_apply(session_id, payload, done)
     finally:
         with _apply_lock:
             _apply_in_flight.discard(key)
+            if done["copied"] or done["created"]:
+                _apply_partial[partial_key] = (time.monotonic(), done)
     # A failed run may be retried; skipping an excluded target is final, so it is remembered too.
     if all(e["message"] == EXCLUDED_MESSAGE for e in result["errors"]):
         with _apply_lock:
@@ -514,13 +525,14 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     return result
 
 
-def _sift_apply(session_id: str, payload: SiftApplyRequest) -> dict:
+def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
     source_playlist_id = payload.sourcePlaylistId.strip()
     if not source_playlist_id:
         raise HTTPException(status_code=422, detail="sourcePlaylistId is required")
 
-    copied: list[dict] = []
-    created_playlists: list[dict] = []
+    # done holds targets/new playlists (by position) that an earlier try finished; they are not redone.
+    copied: list[dict] = list(done["copied"].values())
+    created_playlists: list[dict] = list(done["created"].values())
     errors: list[dict] = []
     signed_out = False  # sign-in ended partway: stop writing and report what was done
 
@@ -551,22 +563,27 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest) -> dict:
         uris_by_target.setdefault(target_id, []).append(track_uri)
 
     for target_id, uris in uris_by_target.items():
+        if target_id in done["copied"]:
+            continue
         clean_uris = _clean_uris(uris)
         snapshot_ids, added, error, signed_out = _add_in_chunks(session_id, target_id, clean_uris)
         if error is not None:
             errors.append({"targetPlaylistId": target_id, "message": error})
         if added:
-            copied.append(
-                {
-                    "targetPlaylistId": target_id,
-                    "addedTrackCount": added,
-                    "snapshotIds": snapshot_ids,
-                }
-            )
+            entry = {
+                "targetPlaylistId": target_id,
+                "addedTrackCount": added,
+                "snapshotIds": snapshot_ids,
+            }
+            copied.append(entry)
+            if error is None:
+                done["copied"][target_id] = entry
         if signed_out:
             break
 
-    for new_playlist in [] if signed_out else payload.newPlaylists:
+    for index, new_playlist in [] if signed_out else enumerate(payload.newPlaylists):
+        if index in done["created"]:
+            continue
         name = new_playlist.name.strip()
         clean_uris = _clean_uris(new_playlist.trackUris)
         local_count = sum(uri.startswith("spotify:local:") for uri in clean_uris)
@@ -618,14 +635,15 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest) -> dict:
         snapshot_ids, added, error, signed_out = _add_in_chunks(session_id, created_id, clean_uris)
         if error is not None:
             errors.append({"name": name, "message": error})
-        created_playlists.append(
-            {
-                "playlistId": created_id,
-                "name": name,
-                "addedTrackCount": added,
-                "snapshotIds": snapshot_ids,
-            }
-        )
+        entry = {
+            "playlistId": created_id,
+            "name": name,
+            "addedTrackCount": added,
+            "snapshotIds": snapshot_ids,
+        }
+        created_playlists.append(entry)
+        if error is None:
+            done["created"][index] = entry
         if signed_out:
             break
 
