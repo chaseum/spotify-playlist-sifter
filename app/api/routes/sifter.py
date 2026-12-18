@@ -86,6 +86,10 @@ _apply_partial: dict[str, tuple[float, dict]] = {}
 EXCLUDED_MESSAGE = "This playlist is excluded, so nothing was copied to it"
 
 
+def _strip(value: str | None) -> str:
+    return (value or "").strip()
+
+
 def _require_session_id(request: Request) -> str:
     session_id = request.cookies.get(SESSION_COOKIE_NAME)
     if not session_id:
@@ -499,6 +503,9 @@ def _add_in_chunks(
 def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     """Apply reviewed suggestions. Copies tracks only; never removes from the source."""
     session_id = _require_session_id(request)
+    reused = [i for i in (_strip(p.existingPlaylistId) for p in payload.newPlaylists) if i]
+    if len(reused) != len(set(reused)):
+        raise HTTPException(status_code=400, detail="Two new playlists cannot share one existingPlaylistId")
     # The same request twice (two tabs, double submit) must not copy twice.
     key = f"{session_id}:{payload.model_dump_json()}"
     with _apply_lock:
@@ -516,15 +523,17 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
         if key in _apply_in_flight or partial_key in _apply_in_flight:
             raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
         _apply_in_flight.update((key, partial_key))
-        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}}))
+        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}}))
+        size = _progress_size(done)
     try:
         result = _sift_apply(session_id, payload, done)
     finally:
         with _apply_lock:
             _apply_in_flight.difference_update((key, partial_key))
-            if done["copied"] or done["created"] or done["added"]:
-                # A retry keeps the first try's time, so the 30 minutes are not renewed forever.
-                _apply_partial[partial_key] = (started or time.monotonic(), done)
+            if any(done.values()):
+                # Only a run that made progress renews the time, so a retry that adds nothing does not extend it forever.
+                grew = _progress_size(done) > size
+                _apply_partial[partial_key] = (time.monotonic() if grew or not started else started, done)
     # A failed run may be retried; skipping an excluded target is final, so it is remembered too.
     if all(e["message"] == EXCLUDED_MESSAGE for e in result["errors"]):
         with _apply_lock:
@@ -539,6 +548,10 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     return result
 
 
+def _progress_size(done: dict) -> int:
+    return sum(len(v) for v in done.values()) + sum(done["added"].values())
+
+
 def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
     source_playlist_id = payload.sourcePlaylistId.strip()
     if not source_playlist_id:
@@ -551,7 +564,7 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
     notices: list[dict] = []  # not failures: the work was applied, with something left out
     signed_out = False  # sign-in ended partway: stop writing and report what was done
 
-    excluded_ids = set(payload.excludedPlaylistIds)
+    excluded_ids = {i.strip() for i in payload.excludedPlaylistIds}
     uris_by_target: dict[str, list[str]] = {}
     for copy_item in payload.copies:
         target_id = copy_item.targetPlaylistId.strip()
@@ -621,14 +634,15 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
                 }
             )
             continue
-        existing_id = (new_playlist.existingPlaylistId or "").strip()
+        # A playlist made by an earlier try is reused even if the retry lost its id (reload, second tab).
+        existing_id = _strip(new_playlist.existingPlaylistId) or done["ids"].get(index, "")
         if existing_id and existing_id in excluded_ids:
             errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue
         try:
             created = (
-                {"id": new_playlist.existingPlaylistId.strip()}
-                if new_playlist.existingPlaylistId and new_playlist.existingPlaylistId.strip()
+                {"id": existing_id}
+                if existing_id
                 else create_my_playlist_for_session(
                     session_id=session_id,
                     name=name,
@@ -642,6 +656,7 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
                     {"name": name, "message": "Spotify did not return a playlist ID"}
                 )
                 continue
+            done["ids"][index] = created_id
         except SpotifyClientError as exc:
             errors.append({"name": name, "message": exc.message})
             signed_out = exc.auth_error
