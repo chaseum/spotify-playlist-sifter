@@ -76,10 +76,12 @@ class SiftApplyRequest(BaseModel):
 
 # ponytail: per-process memory, so it covers one worker only; use a shared store if the app scales out.
 APPLY_REPLAY_SECONDS = 60
+# A failed try is retried by hand, which can take much longer than a double submit.
+APPLY_PARTIAL_SECONDS = 30 * 60
 _apply_lock = threading.Lock()
 _apply_in_flight: set[str] = set()
 _apply_done: dict[str, tuple[float, dict]] = {}
-# Per request, what a failed try already finished, so a retry only does the rest.
+# Per request, what a failed try already finished (targets, new playlists, tracks added per playlist), so a retry only does the rest.
 _apply_partial: dict[str, tuple[float, dict]] = {}
 EXCLUDED_MESSAGE = "This playlist is excluded, so nothing was copied to it"
 
@@ -455,11 +457,14 @@ def _clean_uris(uris: list[str]) -> list[str]:
 
 
 def _add_in_chunks(
-    session_id: str, playlist_id: str, uris: list[str]
-) -> tuple[list[str], int, str | None, bool]:
-    """Return (snapshot IDs, tracks added, error, signed out) so earlier chunks stay counted."""
+    session_id: str, playlist_id: str, uris: list[str], progress: dict[str, int]
+) -> tuple[list[str], int, str | None, str | None, bool]:
+    """Return (snapshot IDs, tracks added, error, local-file notice, signed out).
+
+    progress[playlist_id] counts tracks an earlier try already added (chunks go in order), so they are not added again.
+    """
     snapshot_ids: list[str] = []
-    added = 0
+    added = progress.get(playlist_id, 0)
     # Spotify cannot add local files, and one bad URI fails the whole batch of 100.
     local = [uri for uri in uris if uri.startswith("spotify:local:")]
     uris = [uri for uri in uris if not uri.startswith("spotify:local:")]
@@ -469,7 +474,7 @@ def _add_in_chunks(
         if local
         else None
     )
-    for chunk in _chunked(uris, ADD_ITEMS_CHUNK_SIZE):
+    for chunk in _chunked(uris[added:], ADD_ITEMS_CHUNK_SIZE):
         try:
             response = add_items_to_playlist_for_session(
                 session_id=session_id,
@@ -481,12 +486,13 @@ def _add_in_chunks(
             message = f"{exc.message.rstrip('.')}. Copied {added} of {len(uris)} tracks."
             if exc.status_code >= 500:  # the add may have gone through before the reply was lost
                 message += " Some of the others may have been added too, so check the playlist before trying again."
-            return snapshot_ids, added, f"{message} {skipped}" if skipped else message, exc.auth_error
+            return snapshot_ids, added, f"{message} {skipped}" if skipped else message, None, exc.auth_error
         added += len(chunk)
+        progress[playlist_id] = added
         snapshot_id = response.get("snapshot_id")
         if isinstance(snapshot_id, str) and snapshot_id:
             snapshot_ids.append(snapshot_id)
-    return snapshot_ids, added, skipped, False
+    return snapshot_ids, added, None, skipped, False
 
 
 @router.post("/api/sift/apply")
@@ -497,26 +503,26 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     key = f"{session_id}:{payload.model_dump_json()}"
     with _apply_lock:
         now = time.monotonic()
-        for memory in (_apply_done, _apply_partial):
-            for old in [k for k, (at, _) in memory.items() if now - at > APPLY_REPLAY_SECONDS]:
+        for memory, ttl in ((_apply_done, APPLY_REPLAY_SECONDS), (_apply_partial, APPLY_PARTIAL_SECONDS)):
+            for old in [k for k, (at, _) in memory.items() if now - at > ttl]:
                 del memory[old]
         if key in _apply_done:
             return _apply_done[key][1]
-        if key in _apply_in_flight:
-            raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
-        _apply_in_flight.add(key)
         # A retry carries existingPlaylistId from the failed try, so leave it out of the key.
         bare = payload.model_copy(
             update={"newPlaylists": [p.model_copy(update={"existingPlaylistId": None}) for p in payload.newPlaylists]}
         )
         partial_key = f"{session_id}:{bare.model_dump_json()}"
-        done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}}))[1]
+        if key in _apply_in_flight or partial_key in _apply_in_flight:
+            raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
+        _apply_in_flight.update((key, partial_key))
+        done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}}))[1]
     try:
         result = _sift_apply(session_id, payload, done)
     finally:
         with _apply_lock:
-            _apply_in_flight.discard(key)
-            if done["copied"] or done["created"]:
+            _apply_in_flight.difference_update((key, partial_key))
+            if done["copied"] or done["created"] or done["added"]:
                 _apply_partial[partial_key] = (time.monotonic(), done)
     # A failed run may be retried; skipping an excluded target is final, so it is remembered too.
     if all(e["message"] == EXCLUDED_MESSAGE for e in result["errors"]):
@@ -534,6 +540,7 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
     copied: list[dict] = list(done["copied"].values())
     created_playlists: list[dict] = list(done["created"].values())
     errors: list[dict] = []
+    notices: list[dict] = []  # not failures: the work was applied, with something left out
     signed_out = False  # sign-in ended partway: stop writing and report what was done
 
     excluded_ids = set(payload.excludedPlaylistIds)
@@ -566,9 +573,11 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
         if target_id in done["copied"]:
             continue
         clean_uris = _clean_uris(uris)
-        snapshot_ids, added, error, signed_out = _add_in_chunks(session_id, target_id, clean_uris)
+        snapshot_ids, added, error, notice, signed_out = _add_in_chunks(session_id, target_id, clean_uris, done["added"])
         if error is not None:
             errors.append({"targetPlaylistId": target_id, "message": error})
+        if notice:
+            notices.append({"targetPlaylistId": target_id, "message": notice})
         if added:
             entry = {
                 "targetPlaylistId": target_id,
@@ -632,9 +641,11 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
                 break
             continue
         # The playlist exists from here on, so report it even if adding fails.
-        snapshot_ids, added, error, signed_out = _add_in_chunks(session_id, created_id, clean_uris)
+        snapshot_ids, added, error, notice, signed_out = _add_in_chunks(session_id, created_id, clean_uris, done["added"])
         if error is not None:
             errors.append({"name": name, "message": error})
+        if notice:
+            notices.append({"name": name, "message": notice})
         entry = {
             "playlistId": created_id,
             "name": name,
@@ -651,5 +662,6 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
         "copied": copied,
         "createdPlaylists": created_playlists,
         "errors": errors,
+        "notices": notices,
         "signedOut": signed_out,
     }
