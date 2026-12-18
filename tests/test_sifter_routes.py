@@ -1292,3 +1292,37 @@ def test_sift_apply_remembered_ids_win_over_a_shared_client_id(monkeypatch):
     _post_apply({"sourcePlaylistId": "src", "newPlaylists": nps})
     _post_apply({"sourcePlaylistId": "src", "newPlaylists": [dict(nps[0], existingPlaylistId="new2"), nps[1]]})
     assert sorted(p for p, _ in log["adds"][2:]) == ["new1", "new2"]
+
+
+def test_sift_apply_retry_with_a_different_payload_reuses_the_failed_new_playlist(monkeypatch, clean_apply_memory) -> None:
+    # First apply: copies land, the new playlist is created, its second chunk fails. After a reload the copies show as Keep.
+    log = _stub_writes(monkeypatch, fail_on={2})
+    first = {"sourcePlaylistId": "src", "copies": [{"trackUri": u, "targetPlaylistId": "T"} for u in _track_uris(18, "c")],
+             "newPlaylists": [{"name": "k-pop", "trackUris": _track_uris(150)}]}
+    _post_apply(first)
+    retry = {"sourcePlaylistId": "src", "newPlaylists": [{"name": " k-pop ", "trackUris": _track_uris(150)}]}
+    r = _post_apply(retry).json()
+    assert log["creates"] == 1
+    assert [(p, len(u)) for p, u in log["adds"][3:]] == [("new1", 50)]  # only what had not landed
+    assert r["createdPlaylists"][0]["playlistId"] == "new1" and not r["errors"]
+    # It is full now: a later same-name create makes a new playlist again.
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": _track_uris(3, "q")}]})
+    assert log["creates"] == 2
+
+
+def test_sift_apply_clean_apply_is_not_reused_by_a_later_same_name_create(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch)
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(5)}]})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(5, "z")}]})
+    assert log["creates"] == 2
+
+
+def test_sift_apply_two_same_name_new_playlists_map_to_two_remembered_ids(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={0, 1})
+    nps = [{"name": "N", "trackUris": _track_uris(3)}, {"name": "N", "trackUris": _track_uris(3, "z")}]
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": nps})
+    retry = [dict(nps[0], trackUris=_track_uris(4)), dict(nps[1], trackUris=_track_uris(4, "z"))]
+    r = _post_apply({"sourcePlaylistId": "src", "newPlaylists": retry}).json()
+    assert log["creates"] == 2
+    assert sorted(p for p, _ in log["adds"][2:]) == ["new1", "new2"]
+    assert sorted(c["playlistId"] for c in r["createdPlaylists"]) == ["new1", "new2"]

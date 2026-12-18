@@ -523,7 +523,7 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
         if key in _apply_in_flight or partial_key in _apply_in_flight:
             raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
         _apply_in_flight.update((key, partial_key))
-        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}}))
+        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}, "names": {}}))
         size = _progress_size(done)
     try:
         result = _sift_apply(session_id, payload, done)
@@ -550,6 +550,20 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
 
 def _progress_size(done: dict) -> int:
     return sum(len(v) for v in done.values()) + sum(done["added"].values())
+
+
+def _reclaim(session_id: str, name: str, done: dict) -> str:
+    """Move a not-yet-filled playlist of this session's other retry memory, made under the same name, into done."""
+    with _apply_lock:
+        for key, (_, other) in _apply_partial.items():
+            if other is done or not key.startswith(f"{session_id}:") or key in _apply_in_flight:
+                continue
+            for i, playlist_id in other["ids"].items():
+                if i not in other["created"] and other["names"].get(i) == name:
+                    del other["ids"][i]
+                    done["added"][playlist_id] = other["added"].pop(playlist_id, 0)
+                    return playlist_id
+    return ""
 
 
 def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
@@ -635,7 +649,7 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
             )
             continue
         # A playlist made by an earlier try is reused even if the retry lost its id (reload, second tab); the server's record wins over the page's.
-        existing_id = done["ids"].get(index) or _strip(new_playlist.existingPlaylistId)
+        existing_id = done["ids"].get(index) or _strip(new_playlist.existingPlaylistId) or _reclaim(session_id, name, done)
         if existing_id and existing_id in excluded_ids:
             errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue
@@ -657,6 +671,7 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
                 )
                 continue
             done["ids"][index] = created_id
+            done["names"][index] = name
         except SpotifyClientError as exc:
             errors.append({"name": name, "message": exc.message})
             signed_out = exc.auth_error
