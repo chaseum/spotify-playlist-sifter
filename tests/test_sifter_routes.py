@@ -1310,6 +1310,17 @@ def test_sift_apply_retry_with_a_different_payload_reuses_the_failed_new_playlis
     assert log["creates"] == 2
 
 
+def test_sift_apply_reclaimed_playlist_skips_landed_tracks_not_a_count(monkeypatch, clean_apply_memory) -> None:
+    # A re-sift can reorder the list: the retry must add exactly the tracks that did not land.
+    log = _stub_writes(monkeypatch, fail_on={1})
+    uris = _track_uris(150)
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris}]})
+    _post_apply({"sourcePlaylistId": "src", "copies": [], "newPlaylists": [{"name": "k-pop", "trackUris": uris[::-1] + _track_uris(2, "x")}]})
+    assert log["creates"] == 1
+    added = [u for p, chunk in log["adds"][2:] for u in chunk]
+    assert sorted(added) == sorted(uris[100:] + _track_uris(2, "x"))
+
+
 def test_sift_apply_clean_apply_is_not_reused_by_a_later_same_name_create(monkeypatch, clean_apply_memory) -> None:
     log = _stub_writes(monkeypatch)
     _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(5)}]})
