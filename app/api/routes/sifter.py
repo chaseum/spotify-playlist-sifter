@@ -516,18 +516,26 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
         if key in _apply_in_flight or partial_key in _apply_in_flight:
             raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
         _apply_in_flight.update((key, partial_key))
-        done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}}))[1]
+        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}}))
     try:
         result = _sift_apply(session_id, payload, done)
     finally:
         with _apply_lock:
             _apply_in_flight.difference_update((key, partial_key))
             if done["copied"] or done["created"] or done["added"]:
-                _apply_partial[partial_key] = (time.monotonic(), done)
+                # A retry keeps the first try's time, so the 30 minutes are not renewed forever.
+                _apply_partial[partial_key] = (started or time.monotonic(), done)
     # A failed run may be retried; skipping an excluded target is final, so it is remembered too.
     if all(e["message"] == EXCLUDED_MESSAGE for e in result["errors"]):
         with _apply_lock:
             _apply_done[key] = (time.monotonic(), result)
+            # Finished: keep the retry memory only for the replay window (a retry that still carries a
+            # new playlist's id), or the same Apply later would copy nothing.
+            if partial_key in _apply_partial:
+                _apply_partial[partial_key] = (
+                    time.monotonic() - (APPLY_PARTIAL_SECONDS - APPLY_REPLAY_SECONDS),
+                    _apply_partial[partial_key][1],
+                )
     return result
 
 
