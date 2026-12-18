@@ -79,6 +79,7 @@ APPLY_REPLAY_SECONDS = 60
 _apply_lock = threading.Lock()
 _apply_in_flight: set[str] = set()
 _apply_done: dict[str, tuple[float, dict]] = {}
+EXCLUDED_MESSAGE = "This playlist is excluded, so nothing was copied to it"
 
 
 def _require_session_id(request: Request) -> str:
@@ -506,7 +507,8 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
     finally:
         with _apply_lock:
             _apply_in_flight.discard(key)
-    if not result["errors"]:  # a failed run may be retried
+    # A failed run may be retried; skipping an excluded target is final, so it is remembered too.
+    if all(e["message"] == EXCLUDED_MESSAGE for e in result["errors"]):
         with _apply_lock:
             _apply_done[key] = (time.monotonic(), result)
     return result
@@ -542,7 +544,7 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest) -> dict:
                 errors.append(
                     {
                         "targetPlaylistId": target_id,
-                        "message": "This playlist is excluded, so nothing was copied to it",
+                        "message": EXCLUDED_MESSAGE,
                     }
                 )
             continue
@@ -584,6 +586,10 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest) -> dict:
                     "message": "New playlist needs a name and at least one track",
                 }
             )
+            continue
+        existing_id = (new_playlist.existingPlaylistId or "").strip()
+        if existing_id and existing_id in excluded_ids:
+            errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue
         try:
             created = (

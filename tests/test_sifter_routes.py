@@ -913,3 +913,48 @@ def test_sift_apply_retry_fills_the_playlist_the_failed_try_made(monkeypatch) ->
     assert created == []
     assert sent == [["spotify:track:5"]]
     assert response["createdPlaylists"][0]["playlistId"] == "left-behind"
+
+
+def test_sift_apply_double_submit_with_excluded_target_copies_once(monkeypatch) -> None:
+    add_calls: list[str] = []
+    monkeypatch.setattr(
+        sifter_route,
+        "add_items_to_playlist_for_session",
+        lambda session_id, playlist_id, uris: add_calls.append(playlist_id) or {"snapshot_id": "s"},
+    )
+    body = {
+        "sourcePlaylistId": "src-edge1",
+        "copies": [
+            {"trackUri": "spotify:track:a", "targetPlaylistId": "blocked"},
+            {"trackUri": "spotify:track:b", "targetPlaylistId": "allowed"},
+        ],
+        "excludedPlaylistIds": ["blocked"],
+    }
+    first = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body)
+    second = client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body)
+
+    assert first.json() == second.json()
+    assert add_calls == ["allowed"]
+
+
+def test_sift_apply_refuses_excluded_existing_playlist_id(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sifter_route,
+        "add_items_to_playlist_for_session",
+        _fail_if_called("add_items_to_playlist_for_session"),
+    )
+    response = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src-edge2",
+            "newPlaylists": [
+                {"name": "n", "trackUris": ["spotify:track:a"], "existingPlaylistId": "blocked"}
+            ],
+            "excludedPlaylistIds": ["blocked"],
+        },
+    )
+
+    body = response.json()
+    assert body["createdPlaylists"] == []
+    assert body["errors"][0]["message"] == sifter_route.EXCLUDED_MESSAGE
