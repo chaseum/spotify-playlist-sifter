@@ -1283,3 +1283,12 @@ def test_sift_apply_strips_excluded_playlist_ids(monkeypatch, clean_apply_memory
     r = _post_apply(body).json()
     assert log["adds"] == [] and log["creates"] == 0
     assert len(r["errors"]) == 2 and not r["copied"] and not r["createdPlaylists"]
+
+
+def test_sift_apply_remembered_ids_win_over_a_shared_client_id(monkeypatch):
+    # Two same-name new playlists both failed; the page keeps one id by name and sends it on index 0 only.
+    log = _stub_writes(monkeypatch, fail_on={0, 1})
+    nps = [{"name": "N", "trackUris": _track_uris(3)}, {"name": "N", "trackUris": _track_uris(3)}]
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": nps})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [dict(nps[0], existingPlaylistId="new2"), nps[1]]})
+    assert sorted(p for p, _ in log["adds"][2:]) == ["new1", "new2"]

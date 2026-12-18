@@ -634,8 +634,8 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
                 }
             )
             continue
-        # A playlist made by an earlier try is reused even if the retry lost its id (reload, second tab).
-        existing_id = _strip(new_playlist.existingPlaylistId) or done["ids"].get(index, "")
+        # A playlist made by an earlier try is reused even if the retry lost its id (reload, second tab); the server's record wins over the page's.
+        existing_id = done["ids"].get(index) or _strip(new_playlist.existingPlaylistId)
         if existing_id and existing_id in excluded_ids:
             errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue
