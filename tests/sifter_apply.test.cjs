@@ -232,3 +232,13 @@ test("a local-file notice is shown but does not mark the new playlist as failed"
   assert.match(status, /1 local file was not copied/);
   assert.doesNotMatch(status, /error/);
 });
+
+test("a request the server refused before writing does not say tracks may be copied", async () => {
+  let status;
+  await run({
+    apiSiftApply: async () => { throw { status: 400, message: "Two new playlists cannot share one existingPlaylistId" }; },
+    setSifterApplyStatus: message => { status = message; },
+  });
+  assert.match(status, /Nothing was copied/);
+  assert.doesNotMatch(status, /may already be copied/);
+});
