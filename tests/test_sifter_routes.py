@@ -713,7 +713,8 @@ def test_sift_apply_leaves_local_files_out_and_says_so(monkeypatch) -> None:
     payload = response.json()
     assert sent == [["spotify:track:a"]]
     assert payload["copied"][0]["addedTrackCount"] == 1
-    assert payload["errors"][0]["message"] == (
+    assert payload["errors"] == []
+    assert payload["notices"][0]["message"] == (
         "1 local file was not copied. Spotify cannot add local files."
     )
 
@@ -765,7 +766,8 @@ def test_sift_apply_mixed_local_new_playlist_still_created(monkeypatch) -> None:
 
     assert created == ["mix"] and sent == [["spotify:track:a"]]
     assert payload["createdPlaylists"][0]["addedTrackCount"] == 1
-    assert payload["errors"][0]["message"] == "1 local file was not copied. Spotify cannot add local files."
+    assert payload["errors"] == []
+    assert payload["notices"][0]["message"] == "1 local file was not copied. Spotify cannot add local files."
 
 
 def test_sift_apply_refresh_outage_keeps_counts_of_copied_tracks(monkeypatch) -> None:
@@ -1028,3 +1030,150 @@ def test_sift_apply_different_request_is_not_affected_by_earlier_partial(monkeyp
     failing.clear()
     client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=other)
     assert calls == ["A", "B", "A", "B"]
+
+
+@pytest.fixture
+def clean_apply_memory():
+    for memory in (sifter_route._apply_done, sifter_route._apply_partial, sifter_route._apply_in_flight):
+        memory.clear()
+
+
+def _post_apply(body):
+    return client.post("/api/sift/apply", cookies=SESSION_COOKIE, json=body)
+
+
+def test_sift_apply_retry_after_partial_chunk_failure_adds_only_the_rest(monkeypatch, clean_apply_memory) -> None:
+    calls: list[list[str]] = []
+    failing = [True]
+
+    def fake_add(session_id, playlist_id, uris):
+        calls.append(list(uris))
+        if failing and len(calls) == 2:
+            raise SpotifyClientError(502, "bad gateway")
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    uris = [f"spotify:track:{i}" for i in range(150)]
+    body = {
+        "sourcePlaylistId": "src-chunk-retry",
+        "copies": [{"trackUri": u, "targetPlaylistId": "T"} for u in uris],
+    }
+    assert _post_apply(body).json()["copied"][0]["addedTrackCount"] == 100
+    failing.clear()
+    second = _post_apply(body).json()
+
+    assert calls[2] == uris[100:]
+    assert second["copied"][0]["addedTrackCount"] == 150
+    assert second["errors"] == []
+
+
+def test_sift_apply_retry_does_not_refill_new_playlist_after_partial_chunk_failure(monkeypatch, clean_apply_memory) -> None:
+    calls: list[tuple[str, list[str]]] = []
+    failing = [True]
+
+    def fake_add(session_id, playlist_id, uris):
+        calls.append((playlist_id, list(uris)))
+        if failing and len(calls) == 2:
+            raise SpotifyClientError(502, "bad gateway")
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    monkeypatch.setattr(sifter_route, "create_my_playlist_for_session", lambda **kwargs: {"id": "P1"})
+    uris = [f"spotify:track:{i}" for i in range(150)]
+    first = _post_apply({"sourcePlaylistId": "src-new-retry", "newPlaylists": [{"name": "n", "trackUris": uris}]}).json()
+    assert first["createdPlaylists"][0]["addedTrackCount"] == 100
+    failing.clear()
+    second = _post_apply(
+        {"sourcePlaylistId": "src-new-retry", "newPlaylists": [{"name": "n", "trackUris": uris, "existingPlaylistId": "P1"}]}
+    ).json()
+
+    assert calls[2] == ("P1", uris[100:])
+    assert second["createdPlaylists"][0]["addedTrackCount"] == 150
+
+
+def test_sift_apply_retry_skips_target_whose_only_message_was_the_local_file_notice(monkeypatch, clean_apply_memory) -> None:
+    calls: list[str] = []
+
+    def fake_add(session_id, playlist_id, uris):
+        calls.append(playlist_id)
+        if playlist_id == "B" and calls.count("B") == 1:
+            raise SpotifyClientError(500, "boom")
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    body = {
+        "sourcePlaylistId": "src-local-retry",
+        "copies": [
+            {"trackUri": "spotify:track:a", "targetPlaylistId": "A"},
+            {"trackUri": "spotify:local:x:y:z:1", "targetPlaylistId": "A"},
+            {"trackUri": "spotify:track:b", "targetPlaylistId": "B"},
+        ],
+    }
+    _post_apply(body)
+    _post_apply(body)
+    assert calls.count("A") == 1
+
+
+def test_sift_apply_new_playlist_with_only_a_local_file_notice_is_not_an_error(monkeypatch, clean_apply_memory) -> None:
+    created, sent = _spy_spotify(monkeypatch)
+    payload = _apply_new(["spotify:track:a", "spotify:local:A:B:C:1"])
+    assert payload["errors"] == []
+    assert payload["notices"][0]["name"] == "mix"
+    # a retry that still carries the id must not fill it again
+    again = _post_apply(
+        {
+            "sourcePlaylistId": "src",
+            "newPlaylists": [
+                {"name": "mix", "trackUris": ["spotify:track:a", "spotify:local:A:B:C:1"], "existingPlaylistId": "new-1"}
+            ],
+        }
+    )
+    assert again.status_code == 200
+    assert sent == [["spotify:track:a"]]
+
+
+def test_sift_apply_refuses_request_differing_only_in_existing_playlist_id_while_running(monkeypatch, clean_apply_memory) -> None:
+    plain = {
+        "sourcePlaylistId": "src-race2",
+        "copies": [{"trackUri": "spotify:track:a", "targetPlaylistId": "T"}],
+        "newPlaylists": [{"name": "n", "trackUris": ["spotify:track:q"]}],
+    }
+    with_id = {**plain, "newPlaylists": [{**plain["newPlaylists"][0], "existingPlaylistId": "X"}]}
+    writes: list[str] = []
+    statuses: list[int] = []
+
+    def fake_add(session_id, playlist_id, uris):
+        writes.append(playlist_id)
+        if len(writes) == 1:
+            statuses.append(_post_apply(with_id).status_code)
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    monkeypatch.setattr(sifter_route, "create_my_playlist_for_session", lambda **kwargs: {"id": "N"})
+    assert _post_apply(plain).status_code == 200
+    assert statuses == [409]
+    assert writes.count("T") == 1
+
+
+def test_sift_apply_retry_after_the_replay_window_still_skips_finished_targets(monkeypatch, clean_apply_memory) -> None:
+    calls: list[str] = []
+
+    def fake_add(session_id, playlist_id, uris):
+        calls.append(playlist_id)
+        if playlist_id == "B" and calls.count("B") == 1:
+            raise SpotifyClientError(500, "boom")
+        return {"snapshot_id": "s"}
+
+    monkeypatch.setattr(sifter_route, "add_items_to_playlist_for_session", fake_add)
+    body = {
+        "sourcePlaylistId": "src-window",
+        "copies": [
+            {"trackUri": "spotify:track:a", "targetPlaylistId": "A"},
+            {"trackUri": "spotify:track:b", "targetPlaylistId": "B"},
+        ],
+    }
+    _post_apply(body)
+    now = time.monotonic()
+    monkeypatch.setattr(sifter_route.time, "monotonic", lambda: now + sifter_route.APPLY_REPLAY_SECONDS + 1)
+    _post_apply(body)
+    assert calls.count("A") == 1

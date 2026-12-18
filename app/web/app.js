@@ -2025,6 +2025,10 @@ async function applySifterSuggestions() {
       const firstMessage = firstError && firstError.message ? String(firstError.message).replace(/\.$/, "") : "unknown";
       parts.push(`${plural(errorCount, "error")} (first: ${firstMessage}).`);
     }
+    // A notice (local files left out) is not a failure: the playlist was filled, so it is not retried.
+    for (const notice of Array.isArray(result.notices) ? result.notices : []) {
+      if (notice && notice.message) parts.push(String(notice.message));
+    }
     if (result.signedOut) {
       // Say where the tracks went. The refused batch was not copied, but an earlier error may have been.
       const names = new Map();

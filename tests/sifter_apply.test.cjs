@@ -214,3 +214,21 @@ test("a retry passes back the playlist a failed try created, and the exclusions 
   assert.equal(sent.newPlaylists[0].existingPlaylistId, "p1");
   assert.equal(JSON.stringify(sent.excludedPlaylistIds), "[\"x\"]");
 });
+
+test("a local-file notice is shown but does not mark the new playlist as failed", async () => {
+  let status;
+  const sifterState = { excludedPlaylistIds: new Set(), failedNewPlaylistIds: new Map([["mix", "old"]]) };
+  await run({
+    sifterState,
+    setSifterApplyStatus: message => { status = message; },
+    apiSiftApply: async () => ({
+      copied: [],
+      createdPlaylists: [{ name: "mix", playlistId: "p1", addedTrackCount: 1 }],
+      errors: [],
+      notices: [{ name: "mix", message: "1 local file was not copied. Spotify cannot add local files." }],
+    }),
+  });
+  assert.equal(sifterState.failedNewPlaylistIds.has("mix"), false);
+  assert.match(status, /1 local file was not copied/);
+  assert.doesNotMatch(status, /error/);
+});
