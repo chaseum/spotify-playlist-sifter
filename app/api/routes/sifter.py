@@ -552,8 +552,10 @@ def _progress_size(done: dict) -> int:
     return sum(len(v) for v in done.values()) + sum(done["added"].values())
 
 
-def _reclaim(session_id: str, name: str, done: dict) -> tuple[str, set[str]]:
-    """Move a not-yet-filled playlist of this session's other retry memory, made under the same name, into done.
+def _reclaim(session_id: str, name: str, done: dict, wanted_id: str, source_id: str) -> tuple[str, set[str]]:
+    """Move a not-yet-filled playlist of this session's other retry memory into done.
+
+    It is matched by wanted_id (the page still knows the playlist) or else by name, and is never the playlist being sifted.
 
     Returns its id and the tracks that landed in it: a re-sift can reorder the list, so they are skipped by URI, not by count.
     That includes tracks the other try had itself reclaimed, so a third changed try does not resend them.
@@ -563,7 +565,9 @@ def _reclaim(session_id: str, name: str, done: dict) -> tuple[str, set[str]]:
             if other is done or not key.startswith(f"{session_id}:") or key in _apply_in_flight:
                 continue
             for i, playlist_id in other["ids"].items():
-                if i not in other["created"] and other["names"].get(i) == name:
+                if i in other["created"] or playlist_id == source_id:
+                    continue
+                if playlist_id == wanted_id if wanted_id else other["names"].get(i) == name:
                     del other["ids"][i]
                     landed = other["uris"].get(i, [])[: other["added"].pop(playlist_id, 0)]
                     return playlist_id, set(landed) | other["landed"].pop(playlist_id, set())
@@ -653,11 +657,15 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
             )
             continue
         # A playlist made by an earlier try is reused even if the retry lost its id (reload, second tab); the server's record wins over the page's.
-        existing_id = done["ids"].get(index) or _strip(new_playlist.existingPlaylistId)
+        existing_id = done["ids"].get(index)
         if not existing_id:
-            existing_id, landed = _reclaim(session_id, name, done)
+            wanted_id = _strip(new_playlist.existingPlaylistId)
+            existing_id, landed = _reclaim(session_id, name, done, wanted_id, source_playlist_id)
             if existing_id:
                 done["landed"][existing_id] = landed
+                done["ids"][index], done["names"][index] = existing_id, name  # kept even if it is skipped below
+            else:
+                existing_id = wanted_id
         # Per playlist: two new playlists may share a track, and landing in one says nothing about the other.
         landed = done["landed"].get(existing_id, set())
         clean_uris = [uri for uri in clean_uris if uri not in landed]

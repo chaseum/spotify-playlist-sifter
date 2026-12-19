@@ -1394,3 +1394,32 @@ def test_sift_apply_never_fills_the_source_playlist_through_existing_playlist_id
 
     assert body["createdPlaylists"] == []
     assert body["errors"][0]["name"] == "n"
+
+
+def test_sift_apply_changed_retry_with_the_pages_id_does_not_resend_landed_tracks(monkeypatch, clean_apply_memory) -> None:
+    # No reload: the page still holds the playlist id, and the user unticks another row before trying again.
+    log = _stub_writes(monkeypatch, fail_on={2})
+    uris = _track_uris(150)
+    _post_apply({"sourcePlaylistId": "src", "copies": [{"trackUri": "spotify:track:c", "targetPlaylistId": "T"}],
+                 "newPlaylists": [{"name": "k-pop", "trackUris": uris}]})  # 100 land in new1, then it fails
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris, "existingPlaylistId": "new1"}]})
+    assert log["creates"] == 1
+    assert [(p, u) for p, u in log["adds"][3:]] == [("new1", uris[100:])]
+
+
+def test_sift_apply_exclusion_does_not_forget_a_half_filled_playlist(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={1})
+    uris = _track_uris(150)
+    new = [{"name": "k-pop", "trackUris": uris}]
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": new})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": new, "excludedPlaylistIds": ["new1"]})  # skipped
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": new, "excludedPlaylistIds": ["other"]})
+    assert log["creates"] == 1
+    assert [(p, u) for p, u in log["adds"][2:]] == [("new1", uris[100:])]
+
+
+def test_sift_apply_does_not_reclaim_the_playlist_being_sifted(monkeypatch, clean_apply_memory) -> None:
+    log = _stub_writes(monkeypatch, fail_on={0})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": _track_uris(3)}]})
+    r = _post_apply({"sourcePlaylistId": "new1", "newPlaylists": [{"name": "k-pop", "trackUris": _track_uris(3)}]}).json()
+    assert [p for p, _ in log["adds"][1:]] == ["new2"] and not r["errors"]
