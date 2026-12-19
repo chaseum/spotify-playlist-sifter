@@ -1371,3 +1371,26 @@ def test_sift_apply_two_same_name_new_playlists_map_to_two_remembered_ids(monkey
     assert log["creates"] == 2
     assert sorted(p for p, _ in log["adds"][2:]) == ["new1", "new2"]
     assert sorted(c["playlistId"] for c in r["createdPlaylists"]) == ["new1", "new2"]
+
+
+def test_sift_apply_never_fills_the_source_playlist_through_existing_playlist_id(monkeypatch) -> None:
+    # A stale id kept by the page (a failed new playlist, later sifted as the source) must not
+    # make Apply copy the source's own tracks into itself.
+    monkeypatch.setattr(
+        sifter_route,
+        "add_items_to_playlist_for_session",
+        _fail_if_called("add_items_to_playlist_for_session"),
+    )
+    body = client.post(
+        "/api/sift/apply",
+        cookies=SESSION_COOKIE,
+        json={
+            "sourcePlaylistId": "src-self",
+            "newPlaylists": [
+                {"name": "n", "trackUris": ["spotify:track:a"], "existingPlaylistId": "src-self"}
+            ],
+        },
+    ).json()
+
+    assert body["createdPlaylists"] == []
+    assert body["errors"][0]["name"] == "n"

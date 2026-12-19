@@ -664,6 +664,9 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
         if existing_id and existing_id in excluded_ids:
             errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue
+        if existing_id == source_playlist_id:
+            errors.append({"name": name, "message": "Cannot copy a track to its source playlist"})
+            continue
         try:
             created = (
                 {"id": existing_id}

@@ -52,3 +52,28 @@ def test_api_logout_alias_clears_session_cookie() -> None:
     assert response.status_code == 204
     set_cookie_header = response.headers.get("set-cookie", "")
     assert "spotify_session_id=" in set_cookie_header
+
+
+def test_callback_signs_in_before_clearing_the_playlist_cache(monkeypatch) -> None:
+    # A read that is still running with the old account's token when the new tokens land
+    # must not leave its items behind for the new account (same cookie, same cache key).
+    from app.services import playlist_items_cache as cache
+
+    session_id = "session-switch"
+    monkeypatch.setattr(
+        auth_route, "pop_pending_auth", lambda state: {"session_id": session_id, "verifier": "v", "created_at": 9e12}
+    )
+    monkeypatch.setattr(auth_route, "exchange_code_for_tokens", lambda **kwargs: {"access_token": "b"})
+
+    def store(session_id, token_data):
+        cache.put_items(session_id, "p1", "snap", [{"owner": "account A"}], cache.clears())
+
+    monkeypatch.setattr(auth_route, "store_tokens", store)
+    response = client.get(
+        "/auth/spotify/callback?code=c&state=s",
+        cookies={auth_route.SESSION_COOKIE_NAME: session_id, auth_route.STATE_COOKIE_NAME: "s"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert cache.get_items(session_id, "p1", "snap") is None

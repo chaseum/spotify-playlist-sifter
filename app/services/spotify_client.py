@@ -13,7 +13,7 @@ from app.services.spotify_oauth import clear_tokens, get_tokens, store_tokens
 
 SPOTIFY_API_BASE_URL = "https://api.spotify.com"
 MAX_RATE_LIMIT_RETRIES = 3
-MAX_RETRY_AFTER_SECONDS = 10
+MAX_RATE_LIMIT_WAIT_SECONDS = 30  # in total, per request
 SERVER_RETRY_DELAY_SECONDS = 1
 REFRESH_LOCK = threading.Lock()  # ponytail: one global lock, per-session if refresh contention shows up
 
@@ -78,6 +78,7 @@ def _spotify_request_json(
     retry that way: a repeated add would duplicate tracks.
     """
     rate_limited = 0
+    waited = 0.0
     server_retried = False
     while True:
         try:
@@ -87,8 +88,13 @@ def _spotify_request_json(
                 server_retried = True
                 time.sleep(SERVER_RETRY_DELAY_SECONDS)
             elif exc.status_code == 429 and rate_limited < MAX_RATE_LIMIT_RETRIES:
+                # Wait as long as Spotify asks; if that is too long, fail now instead of asking early.
+                wait = max(exc.retry_after, 1)
+                waited += wait
+                if waited > MAX_RATE_LIMIT_WAIT_SECONDS:
+                    raise
                 rate_limited += 1
-                time.sleep(min(max(exc.retry_after, 1), MAX_RETRY_AFTER_SECONDS))
+                time.sleep(wait)
             else:
                 raise
 
