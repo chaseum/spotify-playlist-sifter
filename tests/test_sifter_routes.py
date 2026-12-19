@@ -1332,6 +1332,29 @@ def test_sift_apply_landed_tracks_are_never_resent_after_a_second_failure(monkey
     assert len(sent) == len(set(sent))
 
 
+def test_sift_apply_landed_tracks_are_not_resent_after_two_changed_lists(monkeypatch, clean_apply_memory) -> None:
+    # Found by PC Claude: 100 land, a changed list fails at once, a second changed list resent the 100.
+    log = _stub_writes(monkeypatch, fail_on={1, 2})
+    uris = _track_uris(150)
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris}]})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris[::-1] + _track_uris(2, "x")}]})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "k-pop", "trackUris": uris[::-1] + _track_uris(3, "x")}]})
+    assert log["creates"] == 1
+    sent = [u for n, (_, chunk) in enumerate(log["adds"]) if n not in {1, 2} for u in chunk]
+    assert sorted(sent) == sorted(uris + _track_uris(3, "x"))
+
+
+def test_sift_apply_landed_tracks_are_kept_per_new_playlist(monkeypatch, clean_apply_memory) -> None:
+    # A track that landed in one reclaimed playlist must still go to another that also lists it.
+    log = _stub_writes(monkeypatch, fail_on={1, 2})
+    uris = _track_uris(150)
+    nps = [{"name": "A", "trackUris": uris}, {"name": "B", "trackUris": [uris[0], *_track_uris(1, "v")]}]
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": nps})
+    _post_apply({"sourcePlaylistId": "src", "newPlaylists": [dict(nps[0], trackUris=uris + _track_uris(1, "x")), nps[1]]})
+    to_b = [u for p, chunk in log["adds"][3:] if p == "new2" for u in chunk]
+    assert sorted(to_b) == sorted([uris[0], *_track_uris(1, "v")])
+
+
 def test_sift_apply_clean_apply_is_not_reused_by_a_later_same_name_create(monkeypatch, clean_apply_memory) -> None:
     log = _stub_writes(monkeypatch)
     _post_apply({"sourcePlaylistId": "src", "newPlaylists": [{"name": "N", "trackUris": _track_uris(5)}]})
