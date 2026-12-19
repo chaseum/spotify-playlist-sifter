@@ -66,6 +66,7 @@ Groups offered with nothing removed (16 runs): tracks 46 current, 94 learned, 10
 - Not concluded: that grouping with a looser gate is good. It cuts fixes by 3-9 per 100 but lowers purity by .06-.12 and adds extra groups when nothing is missing. A group is unticked, so a wrong group costs a glance, not a bad copy; whether that trade is wanted is a product decision, not measured here.
 - Not concluded: that orphans cannot be told apart by any model. Only nine tick-time features and one logistic model were tried. Trees were not tried (single model family, one library).
 - Fit and report seeds draw different random removals, but the same 30 playlists, and some are removed in both. With so few playlists the model could learn a little about which ones are small. Eight seeds, one listener, one fixture; per-seed spread is wide (one removed playlist is 7 or 500 tracks).
+- Limit found later: fit and report seeds could remove the same playlist, so the model was scored on some songs it was fitted on. Fixed in the harness (disjoint playlist halves, see EVAL_ORPHANS_TREE). Rerun: wrong copy for the logistic at 1, 2, 3 removed is .25 .18 .22 against current .30 .23 .26 (tracks), the fix gain over current stays (pooled, tracks: -4.7, -8.2, -10.8 per 100 for the full learned rule, against -3.5, -5.2, -6.6 before), and the verdict does not change. The tables above are the first run.
 - Wrong copy, the costly kind (EVAL_EXCLUSIONS), is unchanged in every honest comparison. No rule here lowered it.
 
 ## Recommendation: do not adopt

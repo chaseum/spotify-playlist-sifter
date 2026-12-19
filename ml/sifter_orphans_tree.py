@@ -118,6 +118,7 @@ def work(args) -> dict[str, Any]:
     playlists, name, by_artist, direction, pools = args
     install()
     L.STATE["pools"], L.STATE["kept"] = pools, {p["id"]: {t["uri"] for t in p["tracks"]} for p in playlists}
+    L.STATE["removal"] = L.removal_for(playlists, direction)
     fit_pool, test_pool = f"half{direction}", f"half{1 - direction}"
     fit_keys = [(s, by_artist, k, fit_pool) for s in L.FIT_SEEDS for k in L.KS0]
     for key in fit_keys:

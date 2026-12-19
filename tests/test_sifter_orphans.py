@@ -19,3 +19,18 @@ def test_run_counts_orphans_and_never_removes_topicless_playlists() -> None:
         assert c["group_pure"] <= c["group_members"]
         assert c["topicless_offered"] == 0
     assert run(library, 1, by_artist=True, k=0)["orphans"] == 0
+
+
+def test_removal_halves_never_share_an_orphan_song() -> None:
+    from ml.sifter_orphans_learned import removal_for
+
+    library = [_playlist("us!", 7, "none"), *[_playlist(f"p{i}", 20 + i, f"g{i}") for i in range(8)]]
+    library[2]["tracks"].append(library[1]["tracks"][0])  # one song in two playlists
+    for d in (0, 1):
+        fit, test = removal_for(library, d)[f"half{d}"], removal_for(library, d)[f"half{1 - d}"]
+        assert not fit[0] & test[0] and 0 not in fit[0] | test[0]
+        seen = set()
+        for pool in (fit, test):
+            orphans = {t["uri"] for i in pool[0] for t in library[i]["tracks"]} - pool[1]
+            assert not orphans & seen
+            seen |= orphans

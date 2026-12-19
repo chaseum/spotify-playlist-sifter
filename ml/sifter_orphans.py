@@ -32,10 +32,13 @@ COUNTS = (
 
 
 def run(
-    playlists: list[dict[str, Any]], seed: int, by_artist: bool, k: int, pool: set[str] | None = None
+    playlists: list[dict[str, Any]], seed: int, by_artist: bool, k: int, pool: set[str] | None = None,
+    removable: set[int] | None = None, exclude: frozenset[str] = frozenset(),
 ) -> dict[str, int]:
-    """One simulation; counts only. k=0 removes nothing (the plain holdout). `pool` limits the held-out draw."""
-    eligible = [i for i, p in enumerate(playlists) if p["name"].strip().casefold() not in NO_TOPIC_NAMES]
+    """One simulation; counts only. k=0 removes nothing (the plain holdout). `pool` limits the held-out draw.
+    `removable` limits which playlist indexes may be removed; `exclude` lists track uris never counted as orphans."""
+    eligible = [i for i, p in enumerate(playlists) if p["name"].strip().casefold() not in NO_TOPIC_NAMES
+                and (removable is None or i in removable)]
     gone = sorted(random.Random(seed).sample(eligible, k))
     kept = [p for i, p in enumerate(playlists) if i not in gone]
     kept_uris = {t["uri"] for p in kept for t in p["tracks"]}
@@ -51,7 +54,7 @@ def run(
     orphans: dict[str, set[int]] = {}
     for i in gone:
         for t in playlists[i]["tracks"]:
-            if t["uri"] not in kept_uris:
+            if t["uri"] not in kept_uris and t["uri"] not in exclude:
                 tracks[t["uri"]] = t
                 orphans.setdefault(t["uri"], set()).add(i)
     homes: dict[str, set[str]] = {u: set() for u in held}
