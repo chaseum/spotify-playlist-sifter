@@ -523,7 +523,7 @@ def sift_apply(request: Request, payload: SiftApplyRequest) -> dict:
         if key in _apply_in_flight or partial_key in _apply_in_flight:
             raise HTTPException(status_code=409, detail="This apply is already running. Wait for it to finish.")
         _apply_in_flight.update((key, partial_key))
-        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}, "names": {}, "uris": {}, "landed": set()}))
+        started, done = _apply_partial.get(partial_key, (0, {"copied": {}, "created": {}, "added": {}, "ids": {}, "names": {}, "uris": {}, "landed": {}}))
         size = _progress_size(done)
     try:
         result = _sift_apply(session_id, payload, done)
@@ -556,6 +556,7 @@ def _reclaim(session_id: str, name: str, done: dict) -> tuple[str, set[str]]:
     """Move a not-yet-filled playlist of this session's other retry memory, made under the same name, into done.
 
     Returns its id and the tracks that landed in it: a re-sift can reorder the list, so they are skipped by URI, not by count.
+    That includes tracks the other try had itself reclaimed, so a third changed try does not resend them.
     """
     with _apply_lock:
         for key, (_, other) in _apply_partial.items():
@@ -565,7 +566,7 @@ def _reclaim(session_id: str, name: str, done: dict) -> tuple[str, set[str]]:
                 if i not in other["created"] and other["names"].get(i) == name:
                     del other["ids"][i]
                     landed = other["uris"].get(i, [])[: other["added"].pop(playlist_id, 0)]
-                    return playlist_id, set(landed)
+                    return playlist_id, set(landed) | other["landed"].pop(playlist_id, set())
     return "", set()
 
 
@@ -655,8 +656,11 @@ def _sift_apply(session_id: str, payload: SiftApplyRequest, done: dict) -> dict:
         existing_id = done["ids"].get(index) or _strip(new_playlist.existingPlaylistId)
         if not existing_id:
             existing_id, landed = _reclaim(session_id, name, done)
-            done["landed"].update(landed)
-        clean_uris = [uri for uri in clean_uris if uri not in done["landed"]]
+            if existing_id:
+                done["landed"][existing_id] = landed
+        # Per playlist: two new playlists may share a track, and landing in one says nothing about the other.
+        landed = done["landed"].get(existing_id, set())
+        clean_uris = [uri for uri in clean_uris if uri not in landed]
         if existing_id and existing_id in excluded_ids:
             errors.append({"name": name, "message": EXCLUDED_MESSAGE})
             continue
