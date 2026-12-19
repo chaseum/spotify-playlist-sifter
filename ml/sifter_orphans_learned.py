@@ -181,14 +181,19 @@ def work(args) -> dict[str, Any]:
     return out
 
 
-def evaluate(playlists) -> dict[str, Any]:
+def half_pools(playlists, by_artist) -> dict[str, set[str]]:
+    """The two halves of the tracks (or artists) the held-out draw is taken from."""
     tracks = {t["uri"]: t for p in playlists for t in p["tracks"]}
+    key = (lambda u: _artist_of(tracks[u]["tokens"]) or u) if by_artist else (lambda u: u)
+    groups = sorted({key(u) for u in tracks})
+    random.Random(7).shuffle(groups)
+    return {"half0": set(groups[::2]), "half1": set(groups[1::2])}
+
+
+def evaluate(playlists) -> dict[str, Any]:
     jobs = []
     for name, by_artist in so.MODES:
-        key = (lambda u: _artist_of(tracks[u]["tokens"]) or u) if by_artist else (lambda u: u)
-        groups = sorted({key(u) for u in tracks})
-        random.Random(7).shuffle(groups)
-        pools = {"half0": set(groups[::2]), "half1": set(groups[1::2])}
+        pools = half_pools(playlists, by_artist)
         jobs += [(playlists, name, by_artist, d, pools) for d in (0, 1)]
     with ProcessPoolExecutor(len(jobs)) as ex:
         outs = list(ex.map(work, jobs))
