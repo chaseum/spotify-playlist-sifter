@@ -72,7 +72,7 @@ Chosen cuts: for cost 1 every model chose no untick (the artists logistic with t
 ## What is and is not concluded
 
 - Not concluded: a general gain. One listener, 30 playlists, 8 seeds, one fixture. Per-seed spread is wide (one removed playlist is 7 or 500 tracks), and 1 and 2 removed help in only 4-5 of 8 seeds at cost 2.
-- Fit and report seeds drew removals from the same 30 playlists, so a song could be an orphan on both sides. Fixed in the section below; the cost-2 gain stayed.
+- Fit and report seeds drew removals from the same topical playlists, so a song could be an orphan on both sides. Fixed in the section below; the cost-2 gain stayed.
 - Orphan labels come from the simulation (remove a playlist and see what happens). A real library has no such labels.
 - No audio distance (fixture has no audio). No hyperparameter search. No tree ablation per feature.
 - Weighted cost is an assumption. Unweighted, the EVAL_ORPHANS number, says do not.
