@@ -1972,7 +1972,8 @@ function collectSifterApplyPayload() {
     if (trackUris.length > 0) {
       // Same-name suggestions share a stored id; the server rejects a shared id, and remembers the playlist itself.
       const failedId = sifterState.failedNewPlaylistIds?.get(suggestion.suggestedName);
-      const existingPlaylistId = failedId && !usedFailedIds.has(failedId) ? failedId : undefined;
+      const existingPlaylistId =
+        failedId && failedId !== sifterState.sourcePlaylistId && !usedFailedIds.has(failedId) ? failedId : undefined;
       if (existingPlaylistId) usedFailedIds.add(existingPlaylistId);
       newPlaylists.push({
         name: suggestion.suggestedName,

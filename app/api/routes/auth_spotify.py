@@ -118,8 +118,8 @@ async def spotify_callback(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    clear_session(session_id)  # the same cookie may now belong to a different account
     store_tokens(session_id=session_id, token_data=token_data)
+    clear_session(session_id)  # the same cookie may now belong to a different account; after the new tokens, so a read still on the old token cannot store
 
     response = RedirectResponse(url="/", status_code=302)
     response.delete_cookie(STATE_COOKIE_NAME)

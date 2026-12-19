@@ -213,6 +213,10 @@ test("a retry passes back the playlist a failed try created, and the exclusions 
   sent = vm.runInNewContext(collect + "\ncollectSifterApplyPayload()", context);
   assert.equal(sent.newPlaylists[0].existingPlaylistId, "p1");
   assert.equal(JSON.stringify(sent.excludedPlaylistIds), "[\"x\"]");
+  // Sifting that half-filled playlist itself must not offer it as its own destination.
+  sifterState.sourcePlaylistId = "p1";
+  sent = vm.runInNewContext(collect + "\ncollectSifterApplyPayload()", context);
+  assert.equal(sent.newPlaylists[0].existingPlaylistId, undefined);
 });
 
 test("a local-file notice is shown but does not mark the new playlist as failed", async () => {

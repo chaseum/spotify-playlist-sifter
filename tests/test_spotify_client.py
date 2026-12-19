@@ -99,3 +99,35 @@ def test_refresh_timeout_is_temporary_and_keeps_the_session(monkeypatch):
         spotify_client._request_for_session("s", expired)
     assert caught.value.auth_error is False
     assert cleared == []
+
+
+def test_429_asking_for_a_long_wait_is_not_retried_early(monkeypatch):
+    import io
+    import urllib.error
+
+    calls = []
+
+    def fake(request, timeout=None):
+        calls.append(1)
+        raise urllib.error.HTTPError(request.full_url, 429, "slow", {"Retry-After": "60"}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(spotify_client, "urlopen", fake)
+    monkeypatch.setattr(spotify_client.time, "sleep", lambda seconds: None)
+    with pytest.raises(spotify_client.SpotifyClientError) as caught:
+        spotify_client._spotify_request_json("/v1/me", "t")
+    assert caught.value.status_code == 429
+    assert len(calls) == 1
+
+
+def test_429_waits_the_full_time_spotify_asks_for(monkeypatch):
+    waits = []
+
+    def fake(path, token, method, payload):
+        if not waits:
+            raise spotify_client.SpotifyClientError(429, "slow", retry_after=20)
+        return {"ok": True}
+
+    monkeypatch.setattr(spotify_client, "_spotify_request_json_once", fake)
+    monkeypatch.setattr(spotify_client.time, "sleep", waits.append)
+    assert spotify_client._spotify_request_json("/v1/me", "t") == {"ok": True}
+    assert waits == [20]
