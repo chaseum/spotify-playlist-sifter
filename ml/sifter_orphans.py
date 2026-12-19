@@ -31,8 +31,10 @@ COUNTS = (
 ).split()
 
 
-def run(playlists: list[dict[str, Any]], seed: int, by_artist: bool, k: int) -> dict[str, int]:
-    """One simulation; counts only. k=0 removes nothing (the plain holdout)."""
+def run(
+    playlists: list[dict[str, Any]], seed: int, by_artist: bool, k: int, pool: set[str] | None = None
+) -> dict[str, int]:
+    """One simulation; counts only. k=0 removes nothing (the plain holdout). `pool` limits the held-out draw."""
     eligible = [i for i, p in enumerate(playlists) if p["name"].strip().casefold() not in NO_TOPIC_NAMES]
     gone = sorted(random.Random(seed).sample(eligible, k))
     kept = [p for i, p in enumerate(playlists) if i not in gone]
@@ -41,7 +43,8 @@ def run(playlists: list[dict[str, Any]], seed: int, by_artist: bool, k: int) -> 
     # Same draw as ml.sifter_holdout.sort_held_out, from the remaining playlists only.
     key = (lambda u: _artist_of(tracks[u]["tokens"]) or u) if by_artist else (lambda u: u)
     groups = sorted({key(u) for u in tracks})
-    chosen = set(random.Random(seed).sample(groups, int(len(groups) * HELD_OUT)))
+    candidates = [g for g in groups if pool is None or g in pool]
+    chosen = set(random.Random(seed).sample(candidates, int(len(groups) * HELD_OUT)))
     held_order = [u for u in tracks if key(u) in chosen]  # a list: set order would vary per process
     held = set(held_order)
     # orphan uri -> indexes of the removed playlists holding it (tracks also kept elsewhere are not orphans)
