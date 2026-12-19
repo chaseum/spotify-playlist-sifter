@@ -120,7 +120,8 @@ def simulate(playlists, key, rule) -> dict[str, int]:
     """key = (seed, by_artist, k, pool name); the pool itself is looked up in STATE."""
     seed, by_artist, k, pool_name = key
     STATE["key"], STATE["rule"] = key, rule
-    return so.run(playlists, seed, by_artist, k, STATE["pools"][pool_name])
+    removable, exclude = STATE.get("removal", {}).get(pool_name, (None, frozenset()))
+    return so.run(playlists, seed, by_artist, k, STATE["pools"][pool_name], removable, exclude)
 
 
 def pooled(playlists, keys, rule) -> dict[str, int]:
@@ -167,6 +168,7 @@ def work(args) -> dict[str, Any]:
     playlists, name, by_artist, direction, pools = args
     install()
     STATE["pools"], STATE["kept"] = pools, {p["id"]: {t["uri"] for t in p["tracks"]} for p in playlists}
+    STATE["removal"] = removal_for(playlists, direction)
     fit_pool, test_pool = (f"half{direction}", f"half{1 - direction}")
     fit_keys = [(s, by_artist, k, fit_pool) for s in FIT_SEEDS for k in KS0]
     for key in fit_keys:
@@ -179,6 +181,17 @@ def work(args) -> dict[str, Any]:
     out["counts"] = {(m, k, s): simulate(playlists, (s, by_artist, k, test_pool), rules[m])
                      for m in METHODS for k in KS0 for s in SEEDS}
     return out
+
+
+def removal_for(playlists, direction) -> dict[str, tuple[set[int], frozenset[str]]]:
+    """Keyed by held-out pool name: (playlist indexes that may be removed, songs never counted as orphans).
+    Fit and report draw removals from disjoint playlist halves, and report orphans skip any song that sits in
+    a fit-half playlist, so no orphan song is on both sides."""
+    idx = [i for i, p in enumerate(playlists) if p["name"].strip().casefold() not in so.NO_TOPIC_NAMES]
+    random.Random(7).shuffle(idx)
+    fit, test = set(idx[::2]), set(idx[1::2])
+    fit_songs = frozenset(t["uri"] for i in fit for t in playlists[i]["tracks"])
+    return {f"half{direction}": (fit, frozenset()), f"half{1 - direction}": (test, fit_songs)}
 
 
 def half_pools(playlists, by_artist) -> dict[str, set[str]]:
