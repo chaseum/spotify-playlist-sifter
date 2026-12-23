@@ -12,7 +12,6 @@ import random
 import sys
 import time
 
-import numpy as np
 
 from ml.sifter_clean import NAMELESS, RATES, load, measure, score_items, summarize
 from app.services.playlist_classifier import NO_TOPIC_MIN_TRACKS

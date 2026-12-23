@@ -12,7 +12,6 @@ different seeds.
 import json
 import random
 import sys
-from typing import Any
 
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
