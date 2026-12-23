@@ -13,7 +13,7 @@ if [ -z "$PY" ]; then
 fi
 # torch and faiss each ship OpenMP; with more than one thread pytest segfaults on macOS.
 export OMP_NUM_THREADS=1
-"$PY" -m ruff check --select E9,F63,F7,F82 app ml tests
+"$PY" -m ruff check --select E9,F app ml tests
 "$PY" -m pytest -q -p no:warnings
 node --test tests/*.cjs
 # The browser must never call Spotify directly (AGENTS.md).

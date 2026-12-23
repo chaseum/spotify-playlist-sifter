@@ -101,7 +101,7 @@ def evaluate(playlists):
                     grid.append((ok[t].sum() / total, ok[t].mean(), f, m))
         cur = counts(X[:, CUR] > 0, ok, total)
         per = {k: np.zeros((len(SEEDS), 4)) for k in ("current", "thresholds_refit", "learned")}
-        scores, oks, tests, fit_prec = [], [], 0, []
+        scores, oks, tests = [], [], 0
         for fit_pool, eval_pool in (halves, halves[::-1]):
             fr = [rows(playlists, s, by_artist, fit_pool) for s in FIT_SEEDS]
             FX = np.vstack([r[0] for r in fr]); Fy = np.concatenate([r[1] for r in fr])
