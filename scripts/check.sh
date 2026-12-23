@@ -6,7 +6,7 @@ PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
   # A git worktree has no .venv of its own; fall back to the main checkout's.
   main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-  for c in .venv/bin/python "$main/.venv/bin/python"; do
+  for c in .venv/bin/python .venv/Scripts/python.exe "$main/.venv/bin/python" "$main/.venv/Scripts/python.exe"; do
     if [ -x "$c" ]; then PY="$c"; break; fi
   done
   PY="${PY:-python3}"
