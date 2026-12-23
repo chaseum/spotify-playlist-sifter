@@ -10,15 +10,6 @@
 - UI only — no Spotify API logic.
 - Do not assume `index.html` or `app.js` exist at repo root.
 
-## Workspace discovery (avoid roadblocks)
-
-Before planning or patching:
-
-1. Print the repo tree (2–3 levels) and identify the actual entrypoints:
-   - Look for: pyproject.toml / requirements.txt / Dockerfile / docker-compose.yml / app/ / src/ / apps/
-   - Also detect: package.json (only if a frontend exists)
-2. If backend files are missing, propose a minimal scaffold (FastAPI app + config + one route) and create it.
-
 ## Spotify constraints (must follow)
 
 - OAuth: Authorization Code with PKCE. No implicit flow.
@@ -32,10 +23,9 @@ Before planning or patching:
 - Run API: `uvicorn app.main:app --reload --port 8000`
 - Activate (Windows PowerShell, if needed): `.venv\\Scripts\\Activate.ps1`
 
-## Test/lint commands
+## Check command
 
-- Tests: `pytest -q`
-- Lint/format (if configured): `ruff check .` and `ruff format .`
+- `scripts/check.sh` runs lint, Python and JS tests. Work is not done until it prints `check: OK`.
 
 ## Edit rules
 
@@ -43,11 +33,6 @@ Before planning or patching:
 - Touch the smallest file set possible; explain why if >3 files.
 - Add tests for new behavior (happy path + failure).
 - Never log tokens/PII. Redact secrets in logs.
-
-## Output requirements
-
-- Provide patch/diff only for code changes.
-- After patches: list files changed + why, and show test command results.
 
 ## Frontend inspiration references
 
