@@ -85,3 +85,7 @@ Reason:
 - Prevent token exposure in browser
 - Keep refresh logic centralized
 - Align with backend-first architecture
+
+## Before you change things
+
+Read `docs/PRODUCT.md`, `docs/DESIGN.md` and `docs/SECURITY.md`. Before calling an `app/` change done, follow `.claude/skills/verify/SKILL.md`.
